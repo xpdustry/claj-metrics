@@ -1,6 +1,7 @@
 import java.io.*;
 
 
+/** AI adapted {@link arc.util.serialization.Jval} to only parse HJson and convert it to Json. */
 public class HjsonConverter {
   /** Convert HJSON string to JSON string. */
   public static String convert(String hjson) {
@@ -9,12 +10,12 @@ public class HjsonConverter {
 
   /** An unchecked exception to indicate that an input does not qualify as valid JSON. */
   @SuppressWarnings("serial")
-  public static class JsonParseException extends RuntimeException {
+  public static class HJsonParseException extends RuntimeException {
     public final int offset;
     public final int line;
     public final int column;
 
-    JsonParseException(String message, int offset, int line, int column) {
+    HJsonParseException(String message, int offset, int line, int column) {
       super(message + " at " + line + ":" + column);
       this.offset = offset;
       this.line = line;
@@ -438,14 +439,14 @@ public class HjsonConverter {
       return captured;
     }
 
-    JsonParseException expected(String expected) {
+    HJsonParseException expected(String expected) {
       return error(isEndOfText() ? "Unexpected end of input" : "Expected " + expected);
     }
 
-    JsonParseException error(String message) {
+    HJsonParseException error(String message) {
       int column = index - lineOffset;
       int offset = isEndOfText() ? index : index - 1;
-      return new JsonParseException(message, offset, line, column - 1);
+      return new HJsonParseException(message, offset, line, column - 1);
     }
 
     boolean isWhiteSpace() {
@@ -469,24 +470,24 @@ public class HjsonConverter {
     boolean isEndOfText() {
       return current == -1;
     }
+  }
 
-    private static String escapeString(String src) {
-      if (src == null) return null;
-      StringBuilder sb = new StringBuilder();
-      for (int i=0, n=src.length(); i<n; i++) {
-        char c = src.charAt(i);
-        sb.append(switch (c) {
-          case '\"' -> "\\\"";
-          case '\\' -> "\\\\";
-          case '\b' -> "\\b";
-          case '\f' -> "\\f";
-          case '\n' -> "\\n";
-          case '\r' -> "\\r";
-          case '\t' -> "\\t";
-          default -> c < 0x20 ? String.format("\\u%04x", (int)c) : c;
-        });
-      }
-      return sb.toString();
+  public static String escapeString(String src) {
+    if (src == null) return null;
+    StringBuilder sb = new StringBuilder();
+    for (int i=0, n=src.length(); i<n; i++) {
+      char c = src.charAt(i);
+      sb.append(switch (c) {
+        case '\"' -> "\\\"";
+        case '\\' -> "\\\\";
+        case '\b' -> "\\b";
+        case '\f' -> "\\f";
+        case '\n' -> "\\n";
+        case '\r' -> "\\r";
+        case '\t' -> "\\t";
+        default -> c < 0x20 ? String.format("\\u%04x", (int)c) : c;
+      });
     }
+    return sb.toString();
   }
 }

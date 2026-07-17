@@ -7,10 +7,17 @@ import java.util.concurrent.Executors;
 
 
 public class Main {
-  // Config
-  private static final String URL = "https://github.com/xpdustry/claj/blob/main/public-servers.hjson?raw=true";
-  private static final long TTL = 3_600_000; // 1 hour
-  private static final int PORT = 8080;
+  // Config (via env variables)
+  /** Must returns a json or hjson content. */
+  private static String URL = "https://github.com/xpdustry/claj/blob/main/public-servers.hjson?raw=true";
+  /** Cache life, in ms. */
+  private static long TTL = 3_600_000; // 1 hour
+  /** Server port. */
+  private static int PORT = 8080;
+  /** Header to look if the server is behind a reverse proxy. {@code null} to disable. */
+  private static String REMOTE_IP_HEADER;
+  /** The trusted IP address/subnet for setting the {@link #REMOTE_IP_HEADER}. {@code null} to not check. */
+  private static Subnet REMOTE_TRUSTED_PROXY;
 
   // Caches
   private static final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
@@ -21,11 +28,32 @@ public class Main {
   private static volatile long lastFetch = 0;
 
   public static void main(String[] args) throws Exception {
+    // Load config
+    String env;
+    if ((env = System.getenv("URL")) != null) URL = env;
+    if ((env = System.getenv("TTL")) != null) TTL = Integer.parseInt(env);
+    if ((env = System.getenv("PORT")) != null) PORT = Integer.parseInt(env);
+    if ((env = System.getenv("REMOTE_IP_HEADER")) != null) REMOTE_IP_HEADER = env;
+    if ((env = System.getenv("REMOTE_TRUSTED_PROXY")) != null) {
+      REMOTE_TRUSTED_PROXY = Subnet.createInstance(env);
+      if (REMOTE_TRUSTED_PROXY == null) throw new RuntimeException("'REMOTE_TRUSTED_PROXY' format is invalid");
+    }
+
     HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 0);
 
     server.createContext("/nodes", ex -> {
       try {
-        System.out.println("Request from " + ex.getRemoteAddress().toString() + " with method " + ex.getRequestMethod() + ".");
+        InetAddress address = ex.getRemoteAddress().getAddress();
+        if (REMOTE_IP_HEADER != null) {
+          String ip = ex.getRequestHeaders().getFirst(REMOTE_IP_HEADER);
+          if (ip != null && REMOTE_TRUSTED_PROXY == null || REMOTE_TRUSTED_PROXY.isInNet(address)) {
+            try { address = InetAddress.getByName(ip); }
+            catch (UnknownHostException ignored) {}
+          }
+        }
+
+        System.out.println(address.toString() + ": " + ex.getRequestMethod() + " " +
+                           ex.getHttpContext().getPath() + " " + ex.getProtocol());
         if (!"GET".equals(ex.getRequestMethod())) {
           ex.sendResponseHeaders(405, -1);
         } else {
@@ -34,7 +62,7 @@ public class Main {
               if (cache == null || System.currentTimeMillis() - lastFetch > TTL) {
                 System.out.println("Cache outdated, updating...");
                 String content = client.send(request, handler).body();
-                System.out.println("Result: '" + content + "'");
+                System.out.println("Fetched: '" + content + "'");
                 content = HjsonConverter.convert(content);
                 System.out.println("Converted: '" + content + "'");
                 cache = content.getBytes();
@@ -49,8 +77,10 @@ public class Main {
       } catch (Exception e) {
         System.err.println(e.toString() + ".");
         try {
-          byte[] err = (e.getClass().getSimpleName() + ": " + e.getLocalizedMessage()).getBytes();
-          ex.getResponseHeaders().set("Content-Type", "text/plain");
+          String msg = (e.getClass().getSimpleName() + ": " + e.getLocalizedMessage());
+          String json = "{\"_comment\":\"Fetch failed: " + HjsonConverter.escapeString(msg) + "\"}";
+          byte[] err = json.getBytes();
+          ex.getResponseHeaders().set("Content-Type", "application/json");
           ex.sendResponseHeaders(500, err.length);
           ex.getResponseBody().write(err);
         } catch (Exception ignored) {} // In case of
