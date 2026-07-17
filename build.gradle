@@ -1,0 +1,18 @@
+apply plugin: 'java'
+
+group = 'com.xpdustry'
+version = '1.0'
+
+compileJava.options.release = 21
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+jar.archiveVersion = ''
+jar.manifest.attributes 'Main-Class': 'Main'
+
+task dockerZip(type: Zip, dependsOn: build) {
+  archiveVersion = ''
+  destinationDirectory = layout.buildDirectory.dir(name)
+  from(projectDir) {
+    include 'Dockerfile'
+  }
+  from(jar)
+}
