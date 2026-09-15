@@ -1,9 +1,10 @@
-import com.sun.net.httpserver.HttpServer;
-
+import java.io.IOException;
 import java.net.*;
 import java.net.http.*;
 import java.time.Duration;
 import java.util.concurrent.Executors;
+
+import com.sun.net.httpserver.*;
 
 
 public class Main {
@@ -29,7 +30,7 @@ public class Main {
                                                      .followRedirects(HttpClient.Redirect.NORMAL).build();
   private static final HttpRequest request = HttpRequest.newBuilder(URI.create(URL)).build();
   private static final HttpResponse.BodyHandler<String> handler = HttpResponse.BodyHandlers.ofString();
-  private static volatile byte[] cache;
+  private static volatile byte[] cache, cache2 = "404: Not Found".getBytes();
   private static volatile long lastFetch = 0;
 
   public static void main(String[] args) throws Exception {
@@ -47,8 +48,16 @@ public class Main {
 
     HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 0);
 
-    server.createContext("/nodes", ex -> {
-      try {
+    HttpHandler def = ex -> {
+      ex.getResponseHeaders().set("Connection", "close");
+      ex.sendResponseHeaders(404, cache2.length);
+      ex.getResponseBody().write(cache2);
+      ex.close();
+    };
+
+    Filter f = new Filter() {
+      @Override
+      public void doFilter(HttpExchange ex, Chain chain) throws IOException {
         InetAddress address = ex.getRemoteAddress().getAddress();
         if (REMOTE_IP_HEADER != null) {
           String ip = ex.getRequestHeaders().getFirst(REMOTE_IP_HEADER);
@@ -57,12 +66,28 @@ public class Main {
             catch (UnknownHostException ignored) {}
           }
         }
-
         System.out.println(address.toString() + ": " + ex.getRequestMethod() + " " +
-                           ex.getHttpContext().getPath() + " " + ex.getProtocol());
-        if (!"GET".equals(ex.getRequestMethod())) {
-          ex.sendResponseHeaders(405, -1);
-        } else {
+                           ex.getRequestURI() + " " + ex.getProtocol());
+
+        String ctx = ex.getHttpContext().getPath();
+        String req = ex.getRequestURI().getPath();
+        if (req.equals(ctx) || req.equals(ctx + "/")) chain.doFilter(ex);
+        else def.handle(ex);
+      }
+
+      @Override
+      public String description() {
+        return "Request Logger";
+      }
+    };
+
+    // Log unknown routes too
+    server.createContext("/", def).getFilters().add(f);
+
+    server.createContext("/nodes", ex -> {
+      try {
+        if (!"GET".equals(ex.getRequestMethod())) ex.sendResponseHeaders(405, -1);
+        else {
           if (cache == null || System.currentTimeMillis() - lastFetch > TTL) {
             synchronized (Main.class) {
               if (cache == null || System.currentTimeMillis() - lastFetch > TTL) {
@@ -77,6 +102,7 @@ public class Main {
             }
           }
           ex.getResponseHeaders().set("Content-Type", "application/json");
+          ex.getResponseHeaders().set("Connection", "close");
           ex.sendResponseHeaders(200, cache.length);
           ex.getResponseBody().write(cache);
         }
@@ -87,20 +113,22 @@ public class Main {
           String json = "{\"_comment\":\"Fetch failed: " + HjsonConverter.escapeString(msg) + "\"}";
           byte[] err = json.getBytes();
           ex.getResponseHeaders().set("Content-Type", "application/json");
+          ex.getResponseHeaders().set("Connection", "close");
           ex.sendResponseHeaders(500, err.length);
           ex.getResponseBody().write(err);
         } catch (Exception ignored) {} // In case of
       } finally {
         ex.close();
       }
-    });
+    }).getFilters().add(f);
 
     server.createContext("/form", ex -> {
       String query = ex.getRequestURI().getRawQuery();
-      ex.getResponseHeaders().set("Location", FORM_URL + (query == null ? "" : query));
+      ex.getResponseHeaders().set("Location", FORM_URL + (query == null ? "" : "?" + query));
+      ex.getResponseHeaders().set("Connection", "close");
       ex.sendResponseHeaders(308, -1);
       ex.close();
-    });
+    }).getFilters().add(f);
 
     server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
     server.start();
