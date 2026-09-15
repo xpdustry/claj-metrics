@@ -18,6 +18,11 @@ public class Main {
   private static String REMOTE_IP_HEADER;
   /** The trusted IP address/subnet for setting the {@link #REMOTE_IP_HEADER}. {@code null} to not check. */
   private static Subnet REMOTE_TRUSTED_PROXY;
+  /**
+   * Link to the CLaJ bug report form.
+   * We proxing it in case of platform change, to keep compatibility with older CLaJ versions.
+   */
+  private static String FORM_URL = "https://tally.so/r/xXAlvJ";
 
   // Caches
   private static final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
@@ -38,6 +43,7 @@ public class Main {
       REMOTE_TRUSTED_PROXY = Subnet.createInstance(env);
       if (REMOTE_TRUSTED_PROXY == null) throw new RuntimeException("'REMOTE_TRUSTED_PROXY' format is invalid");
     }
+    if ((env = System.getenv("FORM_URL")) != null) FORM_URL = env;
 
     HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 0);
 
@@ -87,6 +93,13 @@ public class Main {
       } finally {
         ex.close();
       }
+    });
+
+    server.createContext("/form", ex -> {
+      String query = ex.getRequestURI().getRawQuery();
+      ex.getResponseHeaders().set("Location", FORM_URL + (query == null ? "" : query));
+      ex.sendResponseHeaders(308, -1);
+      ex.close();
     });
 
     server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
