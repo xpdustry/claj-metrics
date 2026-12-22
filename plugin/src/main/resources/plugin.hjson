@@ -1,0 +1,7 @@
+name: claj-metrics
+displayName: CLaJ Metrics
+author: ZetaMap
+main: com.xpdustry.claj.metrics.Main
+description: "Pushes node stats and events to a metrics endpoint."
+version: "${version}"
+repo: xpdustry/claj-metrics

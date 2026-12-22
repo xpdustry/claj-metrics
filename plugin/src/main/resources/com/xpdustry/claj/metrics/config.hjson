@@ -1,0 +1,66 @@
+# "metrics on" and "metrics off" change it until the next reload or restart.
+enabled: true
+# API key of this node, sent as "Authorization: <scheme> <key>".
+key: ""
+scheme: Bearer
+# Only needed if the endpoint doesn't deduce the node from its key.
+node: ""
+# HTTP timeout, in seconds.
+timeout: 5
+
+# InfluxDB line protocol. Leave the url empty to disable, and keep the quotes as '//' starts a comment.
+metrics: {
+  url: ""
+  # Seconds between two pushes.
+  interval: 15
+  # Data kept when the endpoint is unreachable, in KB.
+  buffer: 256
+  # Room types with their own series, others are grouped as "other".
+  types: [Mindustry]
+}
+
+# Loki push API. Leave the url empty to disable.
+events: {
+  url: ""
+  interval: 15
+  buffer: 256
+  # Sends client IPs and real room ids. A room id is enough to join a room without password!
+  identifiers: false
+
+  # Event classes to track, in the server and all plugins. Only the first entry matching a class is used.
+  # classes: regex of the full class names.
+  # name: event name, can use the groups of the regex, like "my_$1". By default, RoomClosedEvent is room_closed.
+  # fields: names and paths of the values to send. By default, all public fields.
+  # interval, buffer: override the ones above. The buffer is the max size of the queue between two pushes.
+  # count: false to not count them in the metrics.
+  # send: false to only count them.
+  bind: [
+    {
+      classes: "com.xpdustry.claj.server.ClajEvents.(Room(Created|Closed)|ConfigurationChanged|HostKicked)Event"
+      fields: {
+        room: room
+        host: room.host
+        type: room.type
+        clients: room.clients()
+        max_clients: room.maxClients
+        public: room.isPublic
+        protected: room.isProtected
+        created_at: room.createdAt
+        closed_at: room.closedAt
+        packets_up: room.transferredPackets.totalUpload()
+        packets_down: room.transferredPackets.totalDownload()
+      }
+    }
+    {
+      classes: "com.xpdustry.claj.server.ClajEvents.ClientDisonnectedEvent"
+      name: client_disconnected
+    }
+    {
+      classes: "com.xpdustry.claj.server.ClajEvents.StateChangedEvent"
+      send: false
+    }
+    {
+      classes: "com.xpdustry.claj.server.ClajEvents.*Event"
+    }
+  ]
+}

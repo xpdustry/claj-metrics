@@ -1,0 +1,30 @@
+plugins {
+  id 'java'
+}
+
+group = 'com.xpdustry'
+version = '1.0'
+
+repositories {
+  maven { url = 'https://maven.xpdustry.com/releases' }
+}
+
+dependencies {
+  annotationProcessor 'com.xpdustry:jabel:1.1.1'
+  compileOnly 'com.xpdustry.claj:server:2.4.5:all@jar'
+}
+
+compileJava {
+  targetCompatibility = JavaVersion.VERSION_1_8
+  sourceCompatibility = JavaVersion.VERSION_25
+  options.encoding = 'UTF-8'
+  options.release = 8
+  options.compilerArgs += '-Xlint:-options'
+}
+
+processResources {
+  inputs.property 'version', version
+  filesMatching('plugin.hjson') { expand(version: version) }
+}
+
+jar.archiveFileName = 'claj-metrics-plugin.jar'
