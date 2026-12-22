@@ -1,0 +1,11 @@
+# One user per node. Generate the keys with: openssl rand -hex 32
+# The node label is forced here, so a node can't write as another one.
+users:
+  - name: example-fr
+    bearer_token: CHANGE_ME
+    url_map:
+      - src_paths: ["/write"]
+        url_prefix: "http://victoriametrics:8428/?extra_label=node=example-fr"
+      - src_paths: ["/loki/api/v1/push"]
+        url_prefix: "http://victorialogs:9428/insert?extra_fields=node=example-fr&_stream_fields=node,event"
+        headers: ["VL-Extra-Fields:", "VL-Stream-Fields:", "AccountID:", "ProjectID:"]
