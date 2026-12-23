@@ -1,14 +1,16 @@
 package com.xpdustry.claj.metrics;
 
-import java.lang.management.*;
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
+import java.lang.reflect.Field;
 import java.net.MalformedURLException;
 import java.util.*;
 import java.util.concurrent.*;
 
-import com.sun.management.OperatingSystemMXBean;
-
 import arc.Core;
 import arc.func.Cons;
+import arc.util.Structs;
 import arc.util.UnsafeRunnable;
 import arc.util.serialization.Jval;
 
@@ -21,12 +23,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Samples and pushes everything from its own thread. Only {@link #sample()} runs on the main one. */
 final class Exporter {
-  private static final RuntimeMXBean jvm = ManagementFactory.getRuntimeMXBean();
-  private static final MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
+  /** Numbers of {@link ClajStateSummary}, so new ones are sent without changes here. */
+  private static final Field[] stats = Structs.filter(Field.class, ClajStateSummary.class.getFields(),
+    f -> f.getType().isPrimitive() && f.getType() != boolean.class);
+  private static final String[] statNames =
+    Arrays.stream(stats).map(f -> Hooks.snake(f.getName())).toArray(String[]::new);
   private static final ThreadMXBean threads = ManagementFactory.getThreadMXBean();
-  private static final OperatingSystemMXBean os = ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
   private static final List<GarbageCollectorMXBean> collectors = ManagementFactory.getGarbageCollectorMXBeans();
-  private static final List<BufferPoolMXBean> pools = ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class);
 
   private final Hooks hooks;
   private final PluginLogger logger;
@@ -104,7 +107,7 @@ final class Exporter {
     };
   }
 
-  private void pushAll(boolean sample) throws InterruptedException {
+  private void pushAll(boolean sample) throws Exception {
     if (metrics != null) pushMetrics(sample);
     if (events != null) pushEvents(0);
   }
@@ -124,7 +127,7 @@ final class Exporter {
     if (room.isProtected) totals[i + 3]++;
   }
 
-  private void pushMetrics(boolean sample) throws InterruptedException {
+  private void pushMetrics(boolean sample) throws Exception {
     if (sample && !sampling) {
       sampling = true;
       posted = System.nanoTime();
@@ -142,46 +145,31 @@ final class Exporter {
     events.push();
   }
 
-  private void encode(boolean fresh, long lag) {
+  private void encode(boolean fresh, long lag) throws IllegalAccessException {
     Buf out = metrics.pending;
     ClajRelay relay = ClajVars.relay;
-    long now = System.currentTimeMillis(), gcs = 0, gcTime = 0, direct = 0;
+    ClajStateSummary state = ClajStateSummary.now();
+    long now = System.currentTimeMillis(), gcs = 0, gcTime = 0;
     for (GarbageCollectorMXBean gc : collectors) {
       gcs += gc.getCollectionCount();
       gcTime += gc.getCollectionTime();
     }
-    for (BufferPoolMXBean pool : pools) direct += pool.getMemoryUsed();
-    MemoryUsage heap = memory.getHeapMemoryUsage();
 
     out.put(series).put(" up=").put(relay.isClosed() ? 0 : 1).put('i');
-    field("uptime_seconds", jvm.getUptime() / 1000);
-    field("rooms", relay.rooms.size);
-    field("rooms_max", ClajConfig.maxRooms.get());
-    field("clients", relay.clientsInRooms());
-    field("connections", relay.connections.size);
-    field("connections_max", ClajConfig.maxConnections.get());
+    for (int i=0; i<stats.length; i++) {
+      double value = stats[i].getDouble(state);
+      // Negative if unknown
+      if (value >= 0) field(statNames[i], value);
+    }
+    field("max_rooms", ClajConfig.maxRooms.get());
+    field("max_connections", ClajConfig.maxConnections.get());
     field("create_blocked", relay.blockCreate ? 1 : 0);
     field("join_blocked", relay.blockJoin ? 1 : 0);
-    field("main_tps", Core.graphics.getFramesPerSecond());
     field("main_queue", ((ServerApplication)Core.app).waitingTasks());
     field("main_lag_seconds", lag / 1e9);
-    field("net_tps", relay.getFramesPerSecond());
-    if (relay.networkSpeed != null) {
-      field("sent_bytes_total", relay.networkSpeed.totalUpload());
-      field("received_bytes_total", relay.networkSpeed.totalDownload());
-      field("sent_packets_total", relay.packetCounter.totalUpload());
-      field("received_packets_total", relay.packetCounter.totalDownload());
-    }
-    field("heap_used_bytes", heap.getUsed());
-    field("heap_max_bytes", heap.getMax());
-    field("nonheap_used_bytes", memory.getNonHeapMemoryUsage().getUsed());
-    field("direct_used_bytes", direct);
     field("gc_total", gcs);
     field("gc_seconds_total", gcTime / 1e3);
     field("threads", threads.getThreadCount());
-    field("cpu_process", os.getProcessCpuLoad());
-    field("cpu_system", os.getSystemCpuLoad());
-    field("disk_free_bytes", ClajVars.workingDirectory.file().getUsableSpace());
     end(now);
 
     out.put(series).put(",version=").put(ClajVars.version.toString()).put(",java=")
@@ -203,7 +191,7 @@ final class Exporter {
   }
 
   private void field(String name, double value) {
-    metrics.pending.put(',').put(name).put('=').put(value >= 0 ? Double.toString(value) : "0");
+    metrics.pending.put(',').put(name).put('=').put(Double.toString(value));
   }
 
   private void end(long now) {

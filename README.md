@@ -47,19 +47,16 @@ without password. Set `events.identifiers` to `true` to send them.
 |---|---|---|
 | `claj_up` | | `0` when the node was properly stopped, no data if it crashed or after `metrics off` |
 | `claj_info` | `version`, `java` | Always `1` |
-| `claj_uptime_seconds` | | |
-| `claj_rooms`, `claj_clients`, `claj_connections` | | Clients include room hosts |
-| `claj_rooms_max`, `claj_connections_max` | | `0` means no limit |
+| `claj_max_rooms`, `claj_max_connections` | | `0` means no limit |
 | `claj_create_blocked`, `claj_join_blocked` | | `1` if blocked with the `state` command |
 | `claj_type_rooms`, `claj_type_clients`, `claj_type_public`, `claj_type_protected` | `type` | Types not in `metrics.types` are grouped as `other`. Clients exclude hosts |
 | `claj_events_total` | `event`, and `reason`, `rate_limited` or `still_available` | Every event, even dropped or with `send: false` |
 | `claj_events_dropped_total` | `event` | Events never sent, because the buffer was full or the endpoint refused them |
-| `claj_main_lag_seconds`, `claj_main_queue`, `claj_main_tps`, `claj_net_tps` | | Best indicators of the load |
-| `claj_sent_bytes_total`, `claj_received_bytes_total`, `claj_sent_packets_total`, `claj_received_packets_total` | | |
-| `claj_heap_used_bytes`, `claj_heap_max_bytes`, `claj_nonheap_used_bytes`, `claj_direct_used_bytes` | | |
+| `claj_main_lag_seconds`, `claj_main_queue` | | Best indicators of the load, with `claj_main_tps` |
 | `claj_gc_total`, `claj_gc_seconds_total`, `claj_threads` | | |
-| `claj_cpu_process`, `claj_cpu_system` | | From `0` to `1` |
-| `claj_disk_free_bytes` | | |
+
+All numbers of CLaJ's `ClajStateSummary` are also sent, with the name of the field in snake case: `mainTps` is
+`claj_main_tps`. Units are the ones of the class, and unknown values are skipped.
 
 ### Events
 Events are found by reflection, in the server and all plugins, with the entries of `events.bind`. By default, only the
