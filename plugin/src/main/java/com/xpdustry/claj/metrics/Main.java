@@ -35,7 +35,7 @@ public class Main implements Plugin {
       hooks = new Hooks(config.events, hooks, logger);
       hooks.register();
       if (!force && !config.enabled) logger.info("Disabled in the config, nothing will be sent.");
-      else if (!config.url.isEmpty()) exporter = new Exporter(config, hooks, logger);
+      else if (config.metrics.enabled || config.events.enabled) exporter = new Exporter(config, hooks, logger);
       else logger.warn("No endpoint configured in '@', nothing will be sent.", file.path());
     } catch (Exception e) {
       logger.err("Failed to load '@', nothing will be sent: @", file.path(), Strings.getSimpleMessages(e));

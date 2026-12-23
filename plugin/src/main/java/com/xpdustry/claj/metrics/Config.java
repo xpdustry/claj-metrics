@@ -8,12 +8,16 @@ import arc.util.serialization.Jval;
 public final class Config {
   public boolean enabled = true;
   public String url = "", key = "", scheme = "Basic", node = "";
+  /** Added to every request. */
+  public OrderedMap<String, String> headers = new OrderedMap<>();
   public int timeout = 5;
   public Metrics metrics = new Metrics();
   public Events events = new Events();
 
   public static class Endpoint {
     public boolean enabled = true;
+    /** Override the ones of {@link Config}. The url is used as is. */
+    public String url, key;
     public int interval = 15, buffer = 1024;
   }
 
@@ -47,6 +51,14 @@ public final class Config {
                     c.events.interval > 0 && c.events.buffer > 0;
     for (Binding b : c.events.bind) valid &= b.interval >= 0 && b.buffer >= 0;
     if (!valid) throw new IllegalArgumentException("'timeout', 'interval' and 'buffer' must be positive");
+    c.complete(c.metrics, "/v1/metrics");
+    c.complete(c.events, "/v1/logs");
     return c;
+  }
+
+  private void complete(Endpoint endpoint, String path) {
+    if (endpoint.url == null) endpoint.url = url.isEmpty() ? "" : url.replaceAll("/+$", "") + path;
+    if (endpoint.key == null) endpoint.key = key;
+    endpoint.enabled &= !endpoint.url.isEmpty();
   }
 }

@@ -24,8 +24,8 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 /** Counts and formats the events matching the bindings of a config. Events can come from any thread. */
 final class Hooks {
-  /** Position of the event name in a line. */
-  private static final int nameOffset = Hook.prefix.length() + "1797931050418000000".length() + Hook.infix.length();
+  /** Position of the event name in a log record, after its length. */
+  private static final int nameOffset = Buf.header + 9 + 2 + Buf.header + 2;
   /** Registered once and redirected to the current hooks, as removing an arc event while it's fired is unsafe. */
   private static final Map<Class<?>, Listener> listeners = new HashMap<>();
 
@@ -73,7 +73,7 @@ final class Hooks {
     String name = snake(queue.config.name == null ? type.getSimpleName().replaceAll("Event$", "") :
                         matcher.replaceFirst(queue.config.name));
     Hook old = hooks.get(name);
-    if (!name.matches("\\w+")) logger.err("Invalid name '@' for event '@', skipping.", name, type.getName());
+    if (!name.matches("\\w{1,127}")) logger.err("Invalid name '@' for event '@', skipping.", name, type.getName());
     else if (old == null) hooks.put(name,
       new Hook(type, name, queue, this, previous == null ? null : previous.hooks.get(name)));
     else logger.err("Event '@' has the same name as '@', skipping. Rename it in the config.", type.getName(),
@@ -113,11 +113,10 @@ final class Hooks {
     }
   }
 
-  /** Counts the event at this position as dropped. */
-  void dropped(byte[] data, int line) {
-    int start = line + nameOffset, end = start;
-    while (data[end] != '"') end++;
-    hooks.get(new String(data, start, end - start, ISO_8859_1)).dropped.getAndIncrement();
+  /** Counts the log record at this position as dropped. */
+  void dropped(byte[] data, int record) {
+    int name = record + nameOffset;
+    hooks.get(new String(data, name, data[name - 1], ISO_8859_1)).dropped.getAndIncrement();
   }
 
   void encode(Sample sample) {

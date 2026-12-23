@@ -1,34 +1,36 @@
 package com.xpdustry.claj.metrics;
 
 
-/** Writes metrics of the same time in a single line. */
+/** Writes OTLP metrics of the same time. */
 final class Sample {
   private final Buf out;
-  private final long time = System.currentTimeMillis();
+  private final long time = System.currentTimeMillis() * 1_000_000;
+  private int metric, points;
 
   Sample(Buf out) {
     this.out = out;
   }
 
   Sample open(String name, boolean isCounter) {
-    out.put("{\"name\":\"claj_").put(name);
-    if (isCounter) out.put("\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[");
-    else out.put("\",\"gauge\":{\"dataPoints\":[");
+    metric = out.open(2);
+    points = out.string(1, "claj_" + name).open(isCounter ? 7 : 5);
+    // Cumulative and monotonic
+    if (isCounter) out.varint(2, 2).varint(3, 1);
     return this;
   }
 
   /** @param labels names followed by their value. */
   Sample point(double value, String... labels) {
-    out.put("{\"timeUnixNano\":\"").put(time).put("000000\",\"asDouble\":").put(Double.toString(value));
-    if (labels.length != 0) out.put(",\"attributes\":[");
-    for (int i=0; i<labels.length; i+=2) out.attribute(labels[i], labels[i + 1]).put(',');
-    if (labels.length != 0) removeComma().put(']');
-    out.put("},");
+    int point = out.open(1);
+    out.fixed64(3, time).fixed64(4, Double.doubleToRawLongBits(value));
+    for (int i=0; i<labels.length; i+=2) out.attribute(7, labels[i], labels[i + 1]);
+    out.close(point);
     return this;
   }
 
   Sample close() {
-    removeComma().put("]}},");
+    out.close(points);
+    out.close(metric);
     return this;
   }
 
@@ -38,14 +40,5 @@ final class Sample {
 
   void counter(String name, double value) {
     open(name, true).point(value).close();
-  }
-
-  void end() {
-    out.put('\n');
-  }
-
-  private Buf removeComma() {
-    if (out.data[out.len - 1] == ',') out.len--;
-    return out;
   }
 }

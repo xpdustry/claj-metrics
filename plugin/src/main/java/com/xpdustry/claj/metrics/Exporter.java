@@ -50,15 +50,13 @@ final class Exporter {
     this.hooks = hooks;
     this.logger = logger;
 
-    Buf resource = new Buf().put("{\"attributes\":[").attribute("service.name", "claj");
-    if (!config.node.isEmpty()) resource.put(',').attribute("service.instance.id", config.node);
-    resource.put("]}");
-    metrics = !config.metrics.enabled ? null :
-      new Sink("metrics", "/v1/metrics", "{\"resourceMetrics\":[{\"resource\":" + resource +
-               ",\"scopeMetrics\":[{\"metrics\":[", config, config.metrics.buffer, null, logger);
-    events = !config.events.enabled ? null :
-      new Sink("events", "/v1/logs", "{\"resourceLogs\":[{\"resource\":" + resource +
-               ",\"scopeLogs\":[{\"logRecords\":[", config, config.events.buffer, hooks, logger);
+    Buf resource = new Buf();
+    int start = resource.open(1);
+    resource.attribute(1, "service.name", "claj");
+    if (!config.node.isEmpty()) resource.attribute(1, "service.instance.id", config.node);
+    resource.close(start);
+    metrics = config.metrics.enabled ? new Sink("metrics", resource, config, config.metrics, null, logger) : null;
+    events = config.events.enabled ? new Sink("events", resource, config, config.events, hooks, logger) : null;
 
     for (String name : config.metrics.types) {
       ClajType type = new ClajType(name);
@@ -172,7 +170,6 @@ final class Exporter {
       sample.close();
     }
     hooks.encode(sample);
-    sample.end();
   }
 
   @Override

@@ -1,16 +1,19 @@
 # "metrics on" and "metrics off" change it until the next reload or restart.
 enabled: true
-# OTLP/HTTP endpoint, like Grafana Alloy. "/v1/metrics" and "/v1/logs" are added to it.
+# OTLP/HTTP endpoint. "/v1/metrics" and "/v1/logs" are added to it.
 # Keep the quotes, as "//" starts a comment.
 url: ""
 # Key of this node, as "name:secret" for the Basic scheme. Use Bearer to send it as is.
 key: ""
 scheme: Basic
+# Other headers to send, if needed.
+headers: {}
 # Only needed if the endpoint doesn't deduce the node from its key.
 node: ""
 # HTTP timeout, in seconds.
 timeout: 5
 
+# "url" and "key" can also be set here, to use another endpoint than the one above. The url is then used as is.
 metrics: {
   enabled: true
   # Seconds between two pushes.
@@ -21,7 +24,7 @@ metrics: {
   types: [Mindustry]
 }
 
-# Sent as logs.
+# Same as metrics, but sent as logs.
 events: {
   enabled: true
   interval: 15

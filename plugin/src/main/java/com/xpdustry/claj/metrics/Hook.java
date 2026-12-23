@@ -16,10 +16,6 @@ import com.xpdustry.claj.server.ClajRoom;
 
 /** Counts and formats an event class. */
 final class Hook {
-  /** Around the time of a log record. */
-  static final String prefix = "{\"timeUnixNano\":\"";
-  static final String infix = "\",\"severityNumber\":9,\"body\":{\"stringValue\":\"";
-
   final Class<?> type;
   final String name;
   final Queue queue;
@@ -95,7 +91,10 @@ final class Hook {
         return;
       }
       queue.last = Math.max(queue.last + 1, now);
-      out.put(prefix).put(queue.last).put(infix).put(name).put("\"},\"attributes\":[").attribute("event", name);
+      // The position of the name must match Hooks.nameOffset
+      int record = out.open(2), body = out.fixed64(1, queue.last).varint(2, 9).open(5);
+      out.string(1, name).close(body);
+      out.attribute(6, "event", name);
       for (int i=0; i<keys.size; i++) {
         int start = out.len;
         // A method of the path can fail, and an exception here would stop the server
@@ -107,7 +106,7 @@ final class Hook {
           failed = true;
         }
       }
-      out.put("]},\n");
+      out.close(record);
     }
   }
 
@@ -118,19 +117,19 @@ final class Hook {
     Object parent = getter.parent(event);
     if (parent == null) return;
     if (getter.isInteger) {
-      out.put(',').attribute(key, getter.getLong(parent));
+      out.attribute(6, key, getter.getLong(parent));
       return;
     }
 
     Object value = getter.get(parent);
     if (value instanceof ClajConnection con) {
-      out.put(',').attribute(key, con.sid);
-      if (hooks.identifiers) out.put(',').attribute(ipKeys.get(field), con.saddress);
+      out.attribute(6, key, con.sid);
+      if (hooks.identifiers) out.attribute(6, ipKeys.get(field), con.saddress);
     } else if (value instanceof ClajRoom room) {
-      if (hooks.identifiers) out.put(',').attribute(key, room.sid);
-      else out.put(',').attribute(key, Long.hashCode(room.id) & 0xffffffffL);
+      if (hooks.identifiers) out.attribute(6, key, room.sid);
+      else out.attribute(6, key, Long.hashCode(room.id) & 0xffffffffL);
     } else if (value instanceof String || value instanceof Enum || value instanceof Boolean ||
                value instanceof Number || value instanceof ClajType)
-      out.put(',').attribute(key, value.toString());
+      out.attribute(6, key, value.toString());
   }
 }

@@ -1,8 +1,8 @@
 # CLaJ Metrics
 Monitors all CLaJ nodes in a single place.
 
-- [`plugin/`](plugin): CLaJ plugin pushing the stats and events of a node to an endpoint.
-- [`deploy/`](deploy): Grafana Alloy config of the endpoint, which identifies each node by its key.
+- [`plugin/`](plugin): CLaJ plugin pushing the stats and events of a node to any OpenTelemetry endpoint.
+- [`deploy/`](deploy): example of endpoint identifying each node by its key, with Grafana Alloy.
 - [`server/`](server): mirror of the public CLaJ nodes list and redirection to the report form.
   Data available at: https://claj.xpdustry.com/nodes
 
@@ -20,8 +20,19 @@ key: "node:secret"
 ```
 Keep the quotes around the url, as `//` starts a comment.
 
-Everything is sent with [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) in JSON: stats as metrics, to
-`/v1/metrics`, and events as logs, to `/v1/logs`. Each one can be disabled with its `enabled` property.
+Everything is sent with [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) in protobuf: stats as metrics, to
+`/v1/metrics`, and events as logs, to `/v1/logs`. Each one can be disabled with its `enabled` property, or sent to its own
+`url` with its own `key`. Use `headers` if the endpoint needs others, like a tenant or an API key.
+
+| Endpoint | `url` |
+|---|---|
+| OpenTelemetry Collector, Grafana Alloy | `http://host:4318` |
+| Mimir | `metrics.url`: `http://host:8080/otlp/v1/metrics` |
+| Loki | `events.url`: `http://host:3100/otlp/v1/logs` |
+| VictoriaMetrics | `metrics.url`: `http://host:8428/opentelemetry/v1/metrics` |
+| VictoriaLogs | `events.url`: `http://host:9428/insert/opentelemetry/v1/logs` |
+
+If the endpoint doesn't deduce the node from its key, set `node`. It's sent as the `service.instance.id` attribute.
 
 By default, client IPs are not sent and room ids are replaced by a hash, because a room id is enough to join a room
 without password. Set `events.identifiers` to `true` to send them.
@@ -91,12 +102,13 @@ bind: [
 - `metrics reload` applies any change, and the found events are displayed.
 
 
-## Endpoint
-[`claj.alloy`](deploy/claj.alloy) is an example for [Grafana Alloy](https://grafana.com/docs/alloy/latest/). It checks the
-key of the node, forces the `node` label with its name, then sends metrics to Mimir and events to Loki.
+## Endpoint example
+[`claj.alloy`](deploy/claj.alloy) is a config for [Grafana Alloy](https://grafana.com/docs/alloy/latest/). It checks the key
+of the node, forces the `node` label with its name, so a node can't write as another one, then sends metrics to Mimir and
+events to Loki. The same can be done with any OpenTelemetry Collector.
 
-Alloy must be behind an HTTPS reverse proxy, as keys are sent as is. To add a node, run
-`htpasswd -B claj.htpasswd <node>`, and give `<node>:<password>` to its owner as `key`.
+It must be behind an HTTPS reverse proxy, as keys are sent as is. To add a node, run `htpasswd -B claj.htpasswd <node>`,
+and give `<node>:<password>` to its owner as `key`.
 
 
 ## Build
