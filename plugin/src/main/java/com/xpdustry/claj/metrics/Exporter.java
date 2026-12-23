@@ -78,16 +78,13 @@ final class Exporter {
   /** Pushes one last time in background. */
   void stop() {
     hooks.sending = false;
-    executor.execute(guard(() -> {
-      pushAll(false);
-      if (events != null) events.trim(0);
-    }));
+    executor.execute(guard(() -> pushAll(true)));
     executor.shutdown();
   }
 
   void push() {
     executor.execute(guard(() -> {
-      pushAll(true);
+      pushAll(false);
       logger.info(this);
     }));
   }
@@ -99,9 +96,13 @@ final class Exporter {
     };
   }
 
-  private void pushAll(boolean sample) throws Exception {
-    if (metrics != null) pushMetrics(sample);
-    if (events != null) pushEvents(0);
+  /** Events first, so the metrics count the ones just dropped. */
+  private void pushAll(boolean last) throws Exception {
+    if (events != null) {
+      pushEvents(0);
+      if (last) events.trim(0);
+    }
+    if (metrics != null) pushMetrics(!last);
   }
 
   private void sample() {

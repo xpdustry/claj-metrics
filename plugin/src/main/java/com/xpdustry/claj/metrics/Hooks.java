@@ -102,9 +102,13 @@ final class Hooks {
     return Arrays.stream(queues).mapToInt(q -> q.interval).distinct();
   }
 
-  /** @param interval of the queues to drain, or {@code 0} for all. */
+  /**
+   * The first bindings are written last, as the sink drops from the start.
+   * @param interval of the queues to drain, or {@code 0} for all.
+   */
   void drain(Buf out, int interval) {
-    for (Queue q : queues) {
+    for (int i=queues.length-1; i>=0; i--) {
+      Queue q = queues[i];
       if (interval != 0 && interval != q.interval) continue;
       synchronized (q) {
         out.put(q.front.data, q.front.len);

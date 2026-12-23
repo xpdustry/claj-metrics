@@ -43,7 +43,6 @@ final class Sink {
   }
 
   void push() {
-    trim(max);
     if (pending.len == 0) return;
 
     head.len = 0;
@@ -52,6 +51,7 @@ final class Sink {
     head.close(request, head.len - request + pending.len);
 
     String result;
+    int kept = max;
     HttpURLConnection con = null;
     try {
       con = (HttpURLConnection)url.openConnection();
@@ -75,13 +75,14 @@ final class Sink {
       } else {
         result = code + " " + con.getResponseMessage();
         // Other errors are permanent, so retrying is useless
-        if (code < 500 && code != 429 && code != 408) trim(0);
+        if (code < 500 && code != 429 && code != 408) kept = 0;
       }
     } catch (IOException e) {
       result = e.toString();
     } finally {
       if (con != null) con.disconnect();
     }
+    trim(kept);
 
     if (result.equals(status)) return;
     status = result;

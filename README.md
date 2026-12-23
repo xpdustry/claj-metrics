@@ -97,6 +97,7 @@ bind: [
 | `send` | `true` | Whether to send the events one by one |
 
 - With `count` and `send` to `false`, the classes are not tracked at all.
+- If the endpoint is down for too long, the oldest pushes are dropped first, then the last entries of each one.
 - Values can be a connection, a room, a CLaJ type, a string, a number, a boolean or an enum. Others are skipped.
 - The first public enum or boolean field of the class is also a label of `claj_events_total`.
 - `metrics reload` applies any change, and the found events are displayed.
@@ -107,7 +108,8 @@ bind: [
 of the node, forces the `node` label with its name, so a node can't write as another one, then sends metrics to Mimir and
 events to Loki. The same can be done with any OpenTelemetry Collector.
 
-It must be behind an HTTPS reverse proxy, as keys are sent as is. To add a node, run `htpasswd -B claj.htpasswd <node>`,
+If Mimir and Loki are multi-tenant, which is their default, add `headers = {"X-Scope-OrgID" = "claj"}` to both `client`
+blocks. It must be behind an HTTPS reverse proxy, as keys are sent as is. To add a node, run `htpasswd -B claj.htpasswd <node>`,
 and give `<node>:<password>` to its owner as `key`.
 
 
