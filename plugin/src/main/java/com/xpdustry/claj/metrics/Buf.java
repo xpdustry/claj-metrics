@@ -1,5 +1,6 @@
 package com.xpdustry.claj.metrics;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 
@@ -27,10 +28,6 @@ final class Buf {
     return this;
   }
 
-  Buf put(byte[] src) {
-    return put(src, src.length);
-  }
-
   Buf put(byte[] src, int n) {
     ensure(n);
     System.arraycopy(src, 0, data, len, n);
@@ -50,6 +47,19 @@ final class Buf {
     return this;
   }
 
+  /** An OTLP attribute. */
+  Buf attribute(String key, String value) {
+    return attribute(key).putJson(value).put("\"}}");
+  }
+
+  Buf attribute(String key, long value) {
+    return attribute(key).put(value).put("\"}}");
+  }
+
+  private Buf attribute(String key) {
+    return put("{\"key\":\"").put(key).put("\",\"value\":{\"stringValue\":\"");
+  }
+
   Buf putJson(String text) {
     for (int i=0, n=text.length(); i<n; i++) {
       char c = text.charAt(i);
@@ -62,5 +72,10 @@ final class Buf {
       }
     }
     return this;
+  }
+
+  @Override
+  public String toString() {
+    return new String(data, 0, len, StandardCharsets.ISO_8859_1);
   }
 }

@@ -2,7 +2,7 @@
 Monitors all CLaJ nodes in a single place.
 
 - [`plugin/`](plugin): CLaJ plugin pushing the stats and events of a node to an endpoint.
-- [`deploy/`](deploy): the endpoint, which identifies each node by its API key.
+- [`deploy/`](deploy): Grafana Alloy config of the endpoint, which identifies each node by its key.
 - [`server/`](server): mirror of the public CLaJ nodes list and redirection to the report form.
   Data available at: https://claj.xpdustry.com/nodes
 
@@ -15,18 +15,13 @@ Requires CLaJ `2.4.5` or newer.
 3. Run `metrics reload`.
 
 ```hjson
-key: "the key of the node"
-metrics: {
-  url: "https://metrics.example.com/write"
-}
-events: {
-  url: "https://metrics.example.com/loki/api/v1/push"
-}
+url: "https://metrics.example.com"
+key: "node:secret"
 ```
-Keep the quotes around urls, as `//` starts a comment.
+Keep the quotes around the url, as `//` starts a comment.
 
-Metrics use the InfluxDB line protocol and events the Loki push API, so any compatible endpoint works.
-`metrics` and `events` can have their own `key`. For Grafana Cloud, keys are `<instance id>:<token>` and `node` must be set.
+Everything is sent with [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) in JSON: stats as metrics, to
+`/v1/metrics`, and events as logs, to `/v1/logs`. Each one can be disabled with its `enabled` property.
 
 By default, client IPs are not sent and room ids are replaced by a hash, because a room id is enough to join a room
 without password. Set `events.identifiers` to `true` to send them.
@@ -97,17 +92,11 @@ bind: [
 
 
 ## Endpoint
-[`vmauth`](https://docs.victoriametrics.com/victoriametrics/vmauth/) checks the key and forces the `node` label,
-so a node cannot write as another one. Metrics go to VictoriaMetrics and events to VictoriaLogs.
+[`claj.alloy`](deploy/claj.alloy) is an example for [Grafana Alloy](https://grafana.com/docs/alloy/latest/). It checks the
+key of the node, forces the `node` label with its name, then sends metrics to Mimir and events to Loki.
 
-```bash
-cd deploy
-openssl rand -hex 32 # key of a node, to put in vmauth.yml
-docker compose up -d
-```
-
-`vmauth` listens on `127.0.0.1:8427` and must be behind an HTTPS reverse proxy. Changes of `vmauth.yml` are applied
-in 30 seconds. To revoke a node, remove its entry.
+Alloy must be behind an HTTPS reverse proxy, as keys are sent as is. To add a node, run
+`htpasswd -B claj.htpasswd <node>`, and give `<node>:<password>` to its owner as `key`.
 
 
 ## Build

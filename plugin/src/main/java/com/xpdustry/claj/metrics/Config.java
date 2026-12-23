@@ -7,20 +7,14 @@ import arc.util.serialization.Jval;
 
 public final class Config {
   public boolean enabled = true;
-  public String key = "", scheme = "Bearer", node = "";
+  public String url = "", key = "", scheme = "Basic", node = "";
   public int timeout = 5;
   public Metrics metrics = new Metrics();
   public Events events = new Events();
 
   public static class Endpoint {
-    /** Overrides {@link Config#key}. */
-    public String key;
-    public String url = "";
-    public int interval = 15, buffer = 256;
-
-    boolean enabled() {
-      return !url.isEmpty();
-    }
+    public boolean enabled = true;
+    public int interval = 15, buffer = 1024;
   }
 
   public static final class Metrics extends Endpoint {

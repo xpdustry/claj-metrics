@@ -5,39 +5,42 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.util.Base64;
 
 import com.xpdustry.claj.server.plugin.PluginLogger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 
-/** HTTP endpoint. Only used by the exporter thread. */
+/** An OTLP/HTTP signal, in JSON. Only used by the exporter thread. */
 final class Sink {
+  private static final byte[] tail = "]}]}]}".getBytes(UTF_8);
+
+  /** One object per line, separated by commas. */
   final Buf pending = new Buf();
 
-  private final String name, type, auth;
+  private final String name, auth;
   private final URL url;
-  private final byte[] head, tail;
+  private final byte[] head;
   private final int max, timeout;
   /** Where to count the dropped lines, can be {@code null}. */
   private final Hooks hooks;
   private final PluginLogger logger;
   private volatile String status = "nothing sent yet";
 
-  Sink(String name, String type, String head, String tail, Config config, Config.Endpoint endpoint, Hooks hooks,
-       PluginLogger logger) throws MalformedURLException {
+  Sink(String name, String path, String head, Config config, int buffer, Hooks hooks, PluginLogger logger)
+  throws MalformedURLException {
     this.name = name;
-    this.type = type;
     this.head = head.getBytes(UTF_8);
-    this.tail = tail.getBytes(UTF_8);
     this.hooks = hooks;
     this.logger = logger;
-    url = new URL(endpoint.url);
-    if (url.getHost().isEmpty()) throw new MalformedURLException("invalid url '" + url + "', it must be quoted");
-    max = endpoint.buffer << 10;
+    url = new URL(config.url.replaceAll("/+$", "") + path);
+    if (url.getHost().isEmpty()) throw new MalformedURLException("invalid url '" + config.url + "', it must be quoted");
+    max = buffer << 10;
     timeout = config.timeout * 1000;
-    String key = endpoint.key == null ? config.key : endpoint.key;
-    auth = key == null || key.isEmpty() ? null : config.scheme + ' ' + key;
+    boolean basic = config.scheme.equalsIgnoreCase("Basic");
+    auth = config.key.isEmpty() ? null : config.scheme + ' ' +
+           (basic ? Base64.getEncoder().encodeToString(config.key.getBytes(UTF_8)) : config.key);
   }
 
   void push() {
@@ -45,7 +48,7 @@ final class Sink {
     if (pending.len == 0) return;
 
     // JSON doesn't allow the last ",\n"
-    int body = tail.length == 0 ? pending.len : pending.len - 2;
+    int body = pending.len - 2;
     String result;
     HttpURLConnection con = null;
     try {
@@ -55,7 +58,7 @@ final class Sink {
       con.setInstanceFollowRedirects(false);
       con.setConnectTimeout(timeout);
       con.setReadTimeout(timeout);
-      con.setRequestProperty("Content-Type", type);
+      con.setRequestProperty("Content-Type", "application/json");
       if (auth != null) con.setRequestProperty("Authorization", auth);
       con.setFixedLengthStreamingMode(head.length + body + tail.length);
       try (OutputStream out = con.getOutputStream()) {

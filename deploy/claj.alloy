@@ -1,0 +1,46 @@
+// Receives the metrics and events of the nodes.
+otelcol.receiver.otlp "claj" {
+  http {
+    endpoint = "0.0.0.0:4318"
+    auth     = otelcol.auth.basic.claj.handler
+  }
+
+  output {
+    metrics = [otelcol.processor.attributes.claj.input]
+    logs    = [otelcol.processor.attributes.claj.input]
+  }
+}
+
+// One line per node, added with: htpasswd -B claj.htpasswd <node>
+otelcol.auth.basic "claj" {
+  htpasswd {
+    file = "/etc/alloy/claj.htpasswd"
+  }
+}
+
+// Forces the node label, so a node can't write as another one.
+// Must stay before any batch processor, as they lose the name of the authenticated user.
+otelcol.processor.attributes "claj" {
+  action {
+    key          = "node"
+    action       = "upsert"
+    from_context = "auth.username"
+  }
+
+  output {
+    metrics = [otelcol.exporter.otlphttp.mimir.input]
+    logs    = [otelcol.exporter.otlphttp.loki.input]
+  }
+}
+
+otelcol.exporter.otlphttp "mimir" {
+  client {
+    endpoint = "http://mimir:8080/otlp"
+  }
+}
+
+otelcol.exporter.otlphttp "loki" {
+  client {
+    endpoint = "http://loki:3100/otlp"
+  }
+}

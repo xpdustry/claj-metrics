@@ -1,29 +1,31 @@
 # "metrics on" and "metrics off" change it until the next reload or restart.
 enabled: true
-# API key of this node, sent as "Authorization: <scheme> <key>".
+# OTLP/HTTP endpoint, like Grafana Alloy. "/v1/metrics" and "/v1/logs" are added to it.
+# Keep the quotes, as "//" starts a comment.
+url: ""
+# Key of this node, as "name:secret" for the Basic scheme. Use Bearer to send it as is.
 key: ""
-scheme: Bearer
+scheme: Basic
 # Only needed if the endpoint doesn't deduce the node from its key.
 node: ""
 # HTTP timeout, in seconds.
 timeout: 5
 
-# InfluxDB line protocol. Leave the url empty to disable, and keep the quotes as '//' starts a comment.
 metrics: {
-  url: ""
+  enabled: true
   # Seconds between two pushes.
   interval: 15
   # Data kept when the endpoint is unreachable, in KB.
-  buffer: 256
+  buffer: 1024
   # Room types with their own series, others are grouped as "other".
   types: [Mindustry]
 }
 
-# Loki push API. Leave the url empty to disable.
+# Sent as logs.
 events: {
-  url: ""
+  enabled: true
   interval: 15
-  buffer: 256
+  buffer: 1024
   # Sends client IPs and real room ids. A room id is enough to join a room without password!
   identifiers: false
 

@@ -16,11 +16,15 @@ import com.xpdustry.claj.server.ClajRoom;
 
 /** Counts and formats an event class. */
 final class Hook {
+  /** Around the time of a log record. */
+  static final String prefix = "{\"timeUnixNano\":\"";
+  static final String infix = "\",\"severityNumber\":9,\"body\":{\"stringValue\":\"";
+
   final Class<?> type;
   final String name;
   final Queue queue;
   private final Hooks hooks;
-  private final Seq<String> keys = new Seq<>();
+  private final Seq<String> keys = new Seq<>(), ipKeys = new Seq<>();
   private final Seq<Getter> getters = new Seq<>();
   /** The first public enum or boolean field, used as label of the counter. */
   private Field label;
@@ -65,6 +69,7 @@ final class Hook {
     try {
       getters.add(new Getter(type, path));
       keys.add(key);
+      ipKeys.add(key + "_ip");
     } catch (ReflectiveOperationException | RuntimeException e) {
       hooks.logger.err("Field '@' of event '@' not found, skipping: @", path, name, e);
     }
@@ -90,11 +95,11 @@ final class Hook {
         return;
       }
       queue.last = Math.max(queue.last + 1, now);
-      out.put("[\"").put(queue.last).put("\",\"").put(name).put("\",{\"event\":\"").put(name).put('"');
+      out.put(prefix).put(queue.last).put(infix).put(name).put("\"},\"attributes\":[").attribute("event", name);
       for (int i=0; i<keys.size; i++) {
         int start = out.len;
         // A method of the path can fail, and an exception here would stop the server
-        try { write(out, keys.get(i), getters.get(i), event); }
+        try { write(out, i, event); }
         catch (Throwable t) {
           out.len = start;
           if (!failed)
@@ -102,32 +107,30 @@ final class Hook {
           failed = true;
         }
       }
-      out.put("}],\n");
+      out.put("]},\n");
     }
   }
 
   /** Null values and unknown types are skipped. */
-  private void write(Buf out, String key, Getter getter, Object event) throws Throwable {
+  private void write(Buf out, int field, Object event) throws Throwable {
+    String key = keys.get(field);
+    Getter getter = getters.get(field);
     Object parent = getter.parent(event);
     if (parent == null) return;
     if (getter.isInteger) {
-      key(out, key).put(getter.getLong(parent)).put('"');
+      out.put(',').attribute(key, getter.getLong(parent));
       return;
     }
 
     Object value = getter.get(parent);
     if (value instanceof ClajConnection con) {
-      key(out, key).put(con.sid).put('"');
-      if (hooks.identifiers) out.put(",\"").put(key).put("_ip\":\"").put(con.saddress).put('"');
+      out.put(',').attribute(key, con.sid);
+      if (hooks.identifiers) out.put(',').attribute(ipKeys.get(field), con.saddress);
     } else if (value instanceof ClajRoom room) {
-      if (hooks.identifiers) key(out, key).put(room.sid).put('"');
-      else key(out, key).put(Long.hashCode(room.id) & 0xffffffffL).put('"');
+      if (hooks.identifiers) out.put(',').attribute(key, room.sid);
+      else out.put(',').attribute(key, Long.hashCode(room.id) & 0xffffffffL);
     } else if (value instanceof String || value instanceof Enum || value instanceof Boolean ||
                value instanceof Number || value instanceof ClajType)
-      key(out, key).putJson(value.toString()).put('"');
-  }
-
-  private static Buf key(Buf out, String key) {
-    return out.put(",\"").put(key).put("\":\"");
+      out.put(',').attribute(key, value.toString());
   }
 }

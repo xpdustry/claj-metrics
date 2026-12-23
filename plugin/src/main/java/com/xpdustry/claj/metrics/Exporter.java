@@ -12,13 +12,10 @@ import arc.Core;
 import arc.func.Cons;
 import arc.util.Structs;
 import arc.util.UnsafeRunnable;
-import arc.util.serialization.Jval;
 
 import com.xpdustry.claj.common.status.ClajType;
 import com.xpdustry.claj.server.*;
 import com.xpdustry.claj.server.plugin.PluginLogger;
-
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 
 /** Samples and pushes everything from its own thread. Only {@link #sample()} runs on the main one. */
@@ -28,20 +25,20 @@ final class Exporter {
     f -> f.getType().isPrimitive() && f.getType() != boolean.class);
   private static final String[] statNames =
     Arrays.stream(stats).map(f -> Hooks.snake(f.getName())).toArray(String[]::new);
+  private static final String[] totalNames = {"type_rooms", "type_clients", "type_public", "type_protected"};
   private static final ThreadMXBean threads = ManagementFactory.getThreadMXBean();
   private static final List<GarbageCollectorMXBean> collectors = ManagementFactory.getGarbageCollectorMXBeans();
 
   private final Hooks hooks;
   private final PluginLogger logger;
   private final Sink metrics, events;
-  private final byte[] series;
   // Doesn't use a daemon thread, so the JVM waits for the last push
   private final ScheduledExecutorService executor =
     Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "CLaJ Metrics"));
 
   private final Map<ClajType, Integer> types = new HashMap<>();
   private final List<String> typeNames = new ArrayList<>();
-  /** {@code rooms, clients, public, protected} for each type. Owned by the main thread until {@link #sampled}. */
+  /** Values of {@link #totalNames} for each type. Owned by the main thread until {@link #sampled}. */
   private final int[] totals;
   private final Cons<ClajRoom> counter = this::count;
   private final Runnable sampler = this::sample;
@@ -53,23 +50,24 @@ final class Exporter {
     this.hooks = hooks;
     this.logger = logger;
 
-    series = (config.node.isEmpty() ? "claj" : "claj,node=" + escape(config.node)).getBytes(UTF_8);
-    metrics = config.metrics.enabled() ?
-      new Sink("metrics", "text/plain; charset=utf-8", "", "", config, config.metrics, null, logger) : null;
-    Jval labels = Jval.newObject().put("job", "claj");
-    if (!config.node.isEmpty()) labels.put("node", config.node);
-    events = config.events.enabled() ?
-      new Sink("events", "application/json", "{\"streams\":[{\"stream\":" + labels.toString(Jval.Jformat.plain) +
-               ",\"values\":[", "]}]}", config, config.events, hooks, logger) : null;
+    Buf resource = new Buf().put("{\"attributes\":[").attribute("service.name", "claj");
+    if (!config.node.isEmpty()) resource.put(',').attribute("service.instance.id", config.node);
+    resource.put("]}");
+    metrics = !config.metrics.enabled ? null :
+      new Sink("metrics", "/v1/metrics", "{\"resourceMetrics\":[{\"resource\":" + resource +
+               ",\"scopeMetrics\":[{\"metrics\":[", config, config.metrics.buffer, null, logger);
+    events = !config.events.enabled ? null :
+      new Sink("events", "/v1/logs", "{\"resourceLogs\":[{\"resource\":" + resource +
+               ",\"scopeLogs\":[{\"logRecords\":[", config, config.events.buffer, hooks, logger);
 
     for (String name : config.metrics.types) {
       ClajType type = new ClajType(name);
-      if (types.putIfAbsent(type, typeNames.size()) == null) typeNames.add(escape(type.type()));
+      if (types.putIfAbsent(type, typeNames.size()) == null) typeNames.add(type.type());
     }
     types.put(null, typeNames.size());
     typeNames.add("none");
     typeNames.add("other");
-    totals = new int[typeNames.size() * 4];
+    totals = new int[typeNames.size() * totalNames.length];
 
     if (metrics != null)
       executor.scheduleWithFixedDelay(guard(() -> pushMetrics(true)), 1, config.metrics.interval, TimeUnit.SECONDS);
@@ -77,10 +75,6 @@ final class Exporter {
     hooks.sending = true;
     hooks.intervals().forEach(i ->
       executor.scheduleWithFixedDelay(guard(() -> pushEvents(i)), 1, i, TimeUnit.SECONDS));
-  }
-
-  private static String escape(String tag) {
-    return tag.replaceAll("[,= ]", "\\\\$0");
   }
 
   /** Pushes one last time in background. */
@@ -120,7 +114,7 @@ final class Exporter {
   }
 
   private void count(ClajRoom room) {
-    int i = types.getOrDefault(room.type, typeNames.size() - 1) * 4;
+    int i = types.getOrDefault(room.type, typeNames.size() - 1) * totalNames.length;
     totals[i]++;
     totals[i + 1] += room.clients();
     if (room.isPublic) totals[i + 2]++;
@@ -146,56 +140,39 @@ final class Exporter {
   }
 
   private void encode(boolean fresh, long lag) throws IllegalAccessException {
-    Buf out = metrics.pending;
     ClajRelay relay = ClajVars.relay;
     ClajStateSummary state = ClajStateSummary.now();
-    long now = System.currentTimeMillis(), gcs = 0, gcTime = 0;
+    Sample sample = new Sample(metrics.pending);
+    long gcs = 0, gcTime = 0;
     for (GarbageCollectorMXBean gc : collectors) {
       gcs += gc.getCollectionCount();
       gcTime += gc.getCollectionTime();
     }
 
-    out.put(series).put(" up=").put(relay.isClosed() ? 0 : 1).put('i');
+    sample.gauge("up", relay.isClosed() ? 0 : 1);
+    sample.gauge("info", 1, "version", ClajVars.version.toString(), "java", state.javaVersion);
     for (int i=0; i<stats.length; i++) {
       double value = stats[i].getDouble(state);
       // Negative if unknown
-      if (value >= 0) field(statNames[i], value);
+      if (value >= 0) sample.gauge(statNames[i], value);
     }
-    field("max_rooms", ClajConfig.maxRooms.get());
-    field("max_connections", ClajConfig.maxConnections.get());
-    field("create_blocked", relay.blockCreate ? 1 : 0);
-    field("join_blocked", relay.blockJoin ? 1 : 0);
-    field("main_queue", ((ServerApplication)Core.app).waitingTasks());
-    field("main_lag_seconds", lag / 1e9);
-    field("gc_total", gcs);
-    field("gc_seconds_total", gcTime / 1e3);
-    field("threads", threads.getThreadCount());
-    end(now);
+    sample.gauge("max_rooms", ClajConfig.maxRooms.get());
+    sample.gauge("max_connections", ClajConfig.maxConnections.get());
+    sample.gauge("create_blocked", relay.blockCreate ? 1 : 0);
+    sample.gauge("join_blocked", relay.blockJoin ? 1 : 0);
+    sample.gauge("main_queue", ((ServerApplication)Core.app).waitingTasks());
+    sample.gauge("main_lag_seconds", lag / 1e9);
+    sample.gauge("threads", threads.getThreadCount());
+    sample.counter("gc_total", gcs);
+    sample.counter("gc_seconds_total", gcTime / 1e3);
 
-    out.put(series).put(",version=").put(ClajVars.version.toString()).put(",java=")
-       .put(System.getProperty("java.version")).put(" info=1i");
-    end(now);
-
-    for (int i=0, t=0; fresh && t<typeNames.size(); t++) {
-      out.put(series).put(",type=").put(typeNames.get(t)).put(" type_rooms=").put(totals[i++]).put('i');
-      field("type_clients", totals[i++]);
-      field("type_public", totals[i++]);
-      field("type_protected", totals[i++]);
-      end(now);
+    for (int i=0; fresh && i<totalNames.length; i++) {
+      sample.open(totalNames[i], false);
+      for (int t=0; t<typeNames.size(); t++) sample.point(totals[t * totalNames.length + i], "type", typeNames.get(t));
+      sample.close();
     }
-    hooks.encode(out, series, now);
-  }
-
-  private void field(String name, long value) {
-    metrics.pending.put(',').put(name).put('=').put(value).put('i');
-  }
-
-  private void field(String name, double value) {
-    metrics.pending.put(',').put(name).put('=').put(Double.toString(value));
-  }
-
-  private void end(long now) {
-    metrics.pending.put(' ').put(now).put("000000\n");
+    hooks.encode(sample);
+    sample.end();
   }
 
   @Override

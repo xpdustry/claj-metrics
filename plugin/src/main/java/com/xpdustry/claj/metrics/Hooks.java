@@ -25,7 +25,7 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 /** Counts and formats the events matching the bindings of a config. Events can come from any thread. */
 final class Hooks {
   /** Position of the event name in a line. */
-  private static final int nameOffset = "[\"1797931050418000000\",\"".length();
+  private static final int nameOffset = Hook.prefix.length() + "1797931050418000000".length() + Hook.infix.length();
   /** Registered once and redirected to the current hooks, as removing an arc event while it's fired is unsafe. */
   private static final Map<Class<?>, Listener> listeners = new HashMap<>();
 
@@ -120,19 +120,17 @@ final class Hooks {
     hooks.get(new String(data, start, end - start, ISO_8859_1)).dropped.getAndIncrement();
   }
 
-  void encode(Buf out, byte[] series, long now) {
+  void encode(Sample sample) {
+    sample.open("events_total", true);
     for (Hook h : hooks.values()) {
       if (!h.queue.config.count) continue;
       int n = h.values.length;
-      for (int i=0; i<n; i++) {
-        out.put(series).put(",event=").put(h.name).put(',').put(h.labelKey).put('=').put(h.values[i])
-           .put(" events_total=").put(h.counts.get(i)).put("i ").put(now).put("000000\n");
-      }
-      long others = h.counts.get(n);
-      out.put(series).put(",event=").put(h.name).put(" events_dropped_total=").put(h.dropped.get()).put('i');
-      if (n == 0 || others > 0) out.put(",events_total=").put(others).put('i');
-      out.put(' ').put(now).put("000000\n");
+      for (int i=0; i<n; i++) sample.point(h.counts.get(i), "event", h.name, h.labelKey, h.values[i]);
+      if (n == 0 || h.counts.get(n) > 0) sample.point(h.counts.get(n), "event", h.name);
     }
+    sample.close().open("events_dropped_total", true);
+    for (Hook h : hooks.values()) sample.point(h.dropped.get(), "event", h.name);
+    sample.close();
   }
 
 
