@@ -1,18 +1,25 @@
 package com.xpdustry.claj.metrics;
 
+import java.util.Locale;
+
 import arc.files.Fi;
+import arc.struct.ObjectMap;
+import arc.struct.Seq;
 import arc.util.CommandHandler;
 import arc.util.Strings;
+import arc.util.Structs;
 
 import com.xpdustry.claj.common.status.ClajVersion;
+import com.xpdustry.claj.server.ClajEvents;
 import com.xpdustry.claj.server.ClajVars;
 import com.xpdustry.claj.server.plugin.Plugin;
 import com.xpdustry.claj.server.plugin.PluginLogger;
+import com.xpdustry.claj.server.plugin.Plugins.LoadedPlugin;
 
 
 public class Main implements Plugin {
   private final PluginLogger logger = getLogger();
-  private Hooks hooks;
+  private final ObjectMap<Class<?>, Hook> hooks = new ObjectMap<>();
   private Exporter exporter;
 
   @Override
@@ -32,28 +39,68 @@ public class Main implements Plugin {
     try {
       if (!file.exists()) file.write(Main.class.getResourceAsStream("config.hjson"), false);
       Config config = Config.load(file.readString());
-      hooks = new Hooks(config.events, hooks, logger);
-      hooks.register();
       if (!force && !config.enabled) logger.info("Disabled in the config, nothing will be sent.");
-      else if (config.metrics.enabled || config.events.enabled) exporter = new Exporter(config, hooks, logger);
-      else logger.warn("No endpoint configured in '@', nothing will be sent.", file.path());
+      else if (config.metrics.isEmpty() && config.events.isEmpty())
+        logger.warn("No endpoint configured in '@', nothing will be sent.", file.path());
+      else exporter = new Exporter(config, bind(config), logger);
     } catch (Exception e) {
       logger.err("Failed to load '@', nothing will be sent: @", file.path(), Strings.getSimpleMessages(e));
     }
   }
 
+  /** Finds the events of the server and the plugins matching the config. */
+  private Seq<Hook> bind(Config config) {
+    Seq<Hook> bound = new Seq<>();
+    for (Class<?> c : ClajEvents.class.getClasses()) bind(c.getName(), c.getClassLoader(), config, bound);
+    for (LoadedPlugin p : ClajVars.plugins.list()) {
+      if (p.main == null) continue;
+      int root = p.root.path().length();
+      p.root.walk(f -> {
+        if (f.extEquals("class")) bind(f.path().substring(root).replaceAll("^/|\\.class$", "").replace('/', '.'),
+                                       p.loader, config, bound);
+      });
+    }
+    logger.info("Tracking @ events: @.", bound.size, bound.toString(", ", h -> h.name));
+    return bound;
+  }
+
+  private void bind(String className, ClassLoader loader, Config config, Seq<Hook> bound) {
+    Config.Binding binding = Structs.find(config.bind, b -> b.matcher(className).matches());
+    if (binding == null) return;
+    try {
+      Class<?> type = Class.forName(className, false, loader);
+      String name = snake(binding.name == null ? type.getSimpleName().replaceAll("Event$", "") :
+                          binding.matcher(className).replaceFirst(binding.name));
+      if (bound.contains(h -> h.name.equals(name))) {
+        logger.err("Event '@' has the same name as another one, skipping. Rename it in the config.", className);
+        return;
+      }
+      Hook hook = hooks.get(type, () -> new Hook(type));
+      hook.bind(name, config, binding, logger);
+      bound.add(hook);
+    } catch (ClassNotFoundException | LinkageError e) { logger.err("Unable to load event '@': @", className, e); }
+  }
+
+  static String snake(String name) {
+    return name.replaceAll("(?<=[a-z0-9])[A-Z]", "_$0").toLowerCase(Locale.ROOT);
+  }
+
   @Override
   public void registerCommands(CommandHandler handler) {
     handler.register("metrics", "[push|on|off|reload]", "Display or control the metrics exporter.", args -> {
-      switch (args.length == 0 ? "" : args[0]) {
-        case "" -> logger.info(exporter == null ? "Disabled." : exporter);
-        case "push" -> {
-          if (exporter == null) logger.err("Disabled, nothing to push.");
-          else exporter.push();
+      String arg = args.length == 0 ? "" : args[0];
+      switch (arg) {
+        case "", "push" -> {
+          if (exporter == null) {
+            logger.info("Disabled.");
+            return;
+          }
+          if (!arg.isEmpty()) exporter.push();
+          exporter.print();
         }
         case "on", "reload" -> {
           dispose();
-          start(args[0].equals("on"));
+          start(arg.equals("on"));
         }
         case "off" -> {
           dispose();
@@ -67,6 +114,7 @@ public class Main implements Plugin {
   @Override
   public void dispose() {
     if (exporter == null) return;
+    hooks.each((_, h) -> h.unbind());
     exporter.stop();
     exporter = null;
   }

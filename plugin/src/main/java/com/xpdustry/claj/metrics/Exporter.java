@@ -1,180 +1,253 @@
 package com.xpdustry.claj.metrics;
 
+import java.io.IOException;
+import java.io.StringWriter;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Field;
-import java.net.MalformedURLException;
-import java.util.*;
+import java.util.List;
 import java.util.concurrent.*;
 
 import arc.Core;
-import arc.func.Cons;
-import arc.util.Structs;
-import arc.util.UnsafeRunnable;
+import arc.struct.*;
+import arc.util.*;
+import arc.util.serialization.Base64Coder;
+import arc.util.serialization.JsonWriter;
 
 import com.xpdustry.claj.common.status.ClajType;
 import com.xpdustry.claj.server.*;
 import com.xpdustry.claj.server.plugin.PluginLogger;
 
 
-/** Samples and pushes everything from its own thread. Only {@link #sample()} runs on the main one. */
+/** Sends the stats and the events in OTLP/JSON, from its own thread. */
 final class Exporter {
   /** Numbers of {@link ClajStateSummary}, so new ones are sent without changes here. */
-  private static final Field[] stats = Structs.filter(Field.class, ClajStateSummary.class.getFields(),
-    f -> f.getType().isPrimitive() && f.getType() != boolean.class);
-  private static final String[] statNames =
-    Arrays.stream(stats).map(f -> Hooks.snake(f.getName())).toArray(String[]::new);
-  private static final String[] totalNames = {"type_rooms", "type_clients", "type_public", "type_protected"};
-  private static final ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+  private static final Seq<Field> stats = Seq.with(ClajStateSummary.class.getFields())
+                                             .retainAll(f -> f.getType().isPrimitive() && f.getType() != boolean.class);
   private static final List<GarbageCollectorMXBean> collectors = ManagementFactory.getGarbageCollectorMXBeans();
+  private static final String[] typeStats = {"type_rooms", "type_clients", "type_public", "type_protected"};
+  /** Max metrics requests kept when the endpoint is down. */
+  private static final int maxSamples = 240;
 
-  private final Hooks hooks;
+  private final Config config;
+  private final Seq<Hook> hooks;
+  private final Seq<ClajType> types;
+  private final Seq<String> samples = new Seq<>();
   private final PluginLogger logger;
-  private final Sink metrics, events;
-  // Doesn't use a daemon thread, so the JVM waits for the last push
+  private final ObjectMap<String, String> headers = new ObjectMap<>(), status = new ObjectMap<>();
+  // Threads of arc are daemons, but the JVM must wait for the last push
   private final ScheduledExecutorService executor =
     Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "CLaJ Metrics"));
+  private JsonWriter json;
+  private String time;
 
-  private final Map<ClajType, Integer> types = new HashMap<>();
-  private final List<String> typeNames = new ArrayList<>();
-  /** Values of {@link #totalNames} for each type. Owned by the main thread until {@link #sampled}. */
-  private final int[] totals;
-  private final Cons<ClajRoom> counter = this::count;
-  private final Runnable sampler = this::sample;
-  private final Semaphore sampled = new Semaphore(0);
-  private boolean sampling;
-  private long posted, lag;
-
-  Exporter(Config config, Hooks hooks, PluginLogger logger) throws MalformedURLException {
+  Exporter(Config config, Seq<Hook> hooks, PluginLogger logger) {
+    this.config = config;
     this.hooks = hooks;
     this.logger = logger;
+    types = Seq.with(config.types).map(ClajType::new);
 
-    Buf resource = new Buf();
-    int start = resource.open(1);
-    resource.attribute(1, "service.name", "claj");
-    if (!config.node.isEmpty()) resource.attribute(1, "service.instance.id", config.node);
-    resource.close(start);
-    metrics = config.metrics.enabled ? new Sink("metrics", resource, config, config.metrics, null, logger) : null;
-    events = config.events.enabled ? new Sink("events", resource, config, config.events, hooks, logger) : null;
+    headers.put("Content-Type", "application/json");
+    if (!config.key.isEmpty()) headers.put("Authorization",
+      config.key.contains(":") ? "Basic " + Base64Coder.encodeString(config.key) : "Bearer " + config.key);
+    headers.putAll(config.headers);
 
-    for (String name : config.metrics.types) {
-      ClajType type = new ClajType(name);
-      if (types.putIfAbsent(type, typeNames.size()) == null) typeNames.add(type.type());
+    if (!config.metrics.isEmpty()) schedule(config.interval, this::pushMetrics);
+    IntMap<Seq<Hook>> groups = new IntMap<>();
+    if (!config.events.isEmpty()) hooks.each(h -> groups.get(h.interval, Seq::new).add(h));
+    for (IntMap.Entry<Seq<Hook>> e : groups) {
+      Seq<Hook> group = e.value;
+      schedule(e.key, () -> pushEvents(group));
     }
-    types.put(null, typeNames.size());
-    typeNames.add("none");
-    typeNames.add("other");
-    totals = new int[typeNames.size() * totalNames.length];
-
-    if (metrics != null)
-      executor.scheduleWithFixedDelay(guard(() -> pushMetrics(true)), 1, config.metrics.interval, TimeUnit.SECONDS);
-    if (events == null) return;
-    hooks.sending = true;
-    hooks.intervals().forEach(i ->
-      executor.scheduleWithFixedDelay(guard(() -> pushEvents(i)), 1, i, TimeUnit.SECONDS));
   }
 
-  /** Pushes one last time in background. */
-  void stop() {
-    hooks.sending = false;
-    executor.execute(guard(() -> pushAll(true)));
-    executor.shutdown();
+  private void schedule(int interval, UnsafeRunnable push) {
+    executor.scheduleWithFixedDelay(guard(push), 1, Math.max(interval, 1), TimeUnit.SECONDS);
   }
 
-  void push() {
-    executor.execute(guard(() -> {
-      pushAll(false);
-      logger.info(this);
-    }));
-  }
-
-  private Runnable guard(UnsafeRunnable task) {
+  private Runnable guard(UnsafeRunnable push) {
     return () -> {
-      try { task.run(); }
+      try { push.run(); }
       catch (Throwable t) { logger.err("Export failed", t); }
     };
   }
 
-  /** Events first, so the metrics count the ones just dropped. */
-  private void pushAll(boolean last) throws Exception {
-    if (events != null) {
-      pushEvents(0);
-      if (last) events.trim(0);
-    }
-    if (metrics != null) pushMetrics(!last);
+  /** Events first, so the metrics count the dropped ones. */
+  void push() {
+    if (!config.events.isEmpty()) executor.execute(guard(() -> pushEvents(hooks)));
+    if (!config.metrics.isEmpty()) executor.execute(guard(this::pushMetrics));
   }
 
-  private void sample() {
-    lag = System.nanoTime() - posted;
-    Arrays.fill(totals, 0);
-    ClajVars.relay.rooms.eachValue(counter);
-    sampled.release();
+  void print() {
+    executor.execute(() -> {
+      if (status.isEmpty()) logger.info("Nothing sent yet.");
+      status.each((url, result) -> logger.info("@: @", url, result));
+    });
   }
 
-  private void count(ClajRoom room) {
-    int i = types.getOrDefault(room.type, typeNames.size() - 1) * totalNames.length;
-    totals[i]++;
-    totals[i + 1] += room.clients();
-    if (room.isPublic) totals[i + 2]++;
-    if (room.isProtected) totals[i + 3]++;
+  /** Pushes one last time in background. */
+  void stop() {
+    push();
+    executor.shutdown();
   }
 
-  private void pushMetrics(boolean sample) throws Exception {
-    if (sample && !sampling) {
-      sampling = true;
-      posted = System.nanoTime();
-      Core.app.post(sampler);
-    }
-    // If the main thread is stuck, the time already waited is sent instead, and the sample is taken next time
-    boolean fresh = sample && sampled.tryAcquire(1, TimeUnit.SECONDS);
-    if (fresh) sampling = false;
-    encode(fresh, fresh ? lag : sample ? System.nanoTime() - posted : 0);
-    metrics.push();
-  }
-
-  private void pushEvents(int interval) {
-    hooks.drain(events.pending, interval);
-    events.push();
-  }
-
-  private void encode(boolean fresh, long lag) throws IllegalAccessException {
-    ClajRelay relay = ClajVars.relay;
+  private void pushMetrics() throws Exception {
     ClajStateSummary state = ClajStateSummary.now();
-    Sample sample = new Sample(metrics.pending);
-    long gcs = 0, gcTime = 0;
-    for (GarbageCollectorMXBean gc : collectors) {
-      gcs += gc.getCollectionCount();
-      gcTime += gc.getCollectionTime();
-    }
-
-    sample.gauge("up", relay.isClosed() ? 0 : 1);
-    sample.gauge("info", 1, "version", ClajVars.version.toString(), "java", state.javaVersion);
-    for (int i=0; i<stats.length; i++) {
-      double value = stats[i].getDouble(state);
+    time = Time.millis() + "000000";
+    open("resourceMetrics", "scopeMetrics", "metrics");
+    boolean closed = ClajVars.relay.isClosed();
+    gauge("up", closed ? 0 : 1);
+    gauge("info", 1, "version", state.version.toString(), "java", state.javaVersion);
+    gauge("max_rooms", ClajConfig.maxRooms.get());
+    gauge("max_connections", ClajConfig.maxConnections.get());
+    for (Field f : stats) {
+      double value = f.getDouble(state);
       // Negative if unknown
-      if (value >= 0) sample.gauge(statNames[i], value);
+      if (value >= 0) gauge(Main.snake(f.getName()), value);
     }
-    sample.gauge("max_rooms", ClajConfig.maxRooms.get());
-    sample.gauge("max_connections", ClajConfig.maxConnections.get());
-    sample.gauge("create_blocked", relay.blockCreate ? 1 : 0);
-    sample.gauge("join_blocked", relay.blockJoin ? 1 : 0);
-    sample.gauge("main_queue", ((ServerApplication)Core.app).waitingTasks());
-    sample.gauge("main_lag_seconds", lag / 1e9);
-    sample.gauge("threads", threads.getThreadCount());
-    sample.counter("gc_total", gcs);
-    sample.counter("gc_seconds_total", gcTime / 1e3);
+    gauge("create_blocked", ClajVars.relay.blockCreate ? 1 : 0);
+    gauge("join_blocked", ClajVars.relay.blockJoin ? 1 : 0);
+    gauge("threads", ManagementFactory.getThreadMXBean().getThreadCount());
+    metric("gc_total", true);
+    for (GarbageCollectorMXBean gc : collectors) point(gc.getCollectionCount(), "name", gc.getName());
+    end();
+    metric("gc_seconds_total", true);
+    for (GarbageCollectorMXBean gc : collectors) point(gc.getCollectionTime() / 1e3, "name", gc.getName());
+    end();
+    if (!closed) sampleRooms();
 
-    for (int i=0; fresh && i<totalNames.length; i++) {
-      sample.open(totalNames[i], false);
-      for (int t=0; t<typeNames.size(); t++) sample.point(totals[t * totalNames.length + i], "type", typeNames.get(t));
-      sample.close();
+    metric("events_total", true);
+    for (Hook h : hooks) {
+      long[] counts = h.counts();
+      int last = counts.length - 1;
+      for (int i=0; i<last; i++) point(counts[i], "event", h.name, h.label, h.values[i].toString());
+      if (last == 0 || counts[last] > 0) point(counts[last], "event", h.name);
     }
-    hooks.encode(sample);
+    end();
+    metric("events_dropped_total", true);
+    for (Hook h : hooks) point(h.dropped, "event", h.name);
+    end();
+
+    samples.add(close());
+    while (samples.any()) {
+      Throwable error = post(config.metrics, samples.first());
+      if (error != null && !refused(error)) break;
+      samples.remove(0);
+    }
+    if (samples.size > maxSamples) samples.remove(0);
   }
 
-  @Override
-  public String toString() {
-    return (metrics == null ? "metrics: disabled" : metrics) + "\n" + (events == null ? "events: disabled" : events);
+  /** Rooms can only be read by the main thread, so the time it takes to answer is also sent. */
+  private void sampleRooms() throws Exception {
+    // The first one is for the other types
+    int[][] totals = new int[types.size + 1][typeStats.length];
+    FutureTask<?> task = new FutureTask<>(() -> ClajVars.relay.rooms.eachValue(r -> {
+      int[] total = totals[types.indexOf(r.type) + 1];
+      total[0]++;
+      total[1] += r.clients();
+      if (r.isPublic) total[2]++;
+      if (r.isProtected) total[3]++;
+    }), null);
+
+    gauge("main_queue", ((ServerApplication)Core.app).waitingTasks());
+    long start = Time.nanos();
+    Core.app.post(task);
+    try { task.get(1, TimeUnit.SECONDS); }
+    catch (TimeoutException e) { task.cancel(false); }
+    gauge("main_lag_seconds", (Time.nanos() - start) / 1e9);
+    if (task.isCancelled()) return;
+
+    for (int i=0; i<typeStats.length; i++) {
+      metric(typeStats[i], false);
+      for (int t=0; t<totals.length; t++) point(totals[t][i], "type", t == 0 ? "other" : types.get(t - 1).type());
+      end();
+    }
+  }
+
+  private void pushEvents(Seq<Hook> hooks) throws IOException {
+    Seq<Seq<String[]>> batches = hooks.map(Hook::take);
+    if (!batches.contains(Seq::any)) return;
+
+    open("resourceLogs", "scopeLogs", "logRecords");
+    for (Seq<String[]> batch : batches) {
+      for (int i=0; i<batch.size; i++) {
+        String[] event = batch.get(i);
+        json.object().set("timeUnixNano", event[0]).set("severityNumber", 9);
+        json.object("body").set("stringValue", event[2]).pop();
+        attributes(1, event);
+        json.pop();
+      }
+    }
+
+    Throwable error = post(config.events, close());
+    if (error == null) return;
+    for (int i=0; i<batches.size; i++) hooks.get(i).restore(batches.get(i), !refused(error));
+  }
+
+  /** Opens a request. */
+  private void open(String resources, String scopes, String items) throws IOException {
+    json = new JsonWriter(new StringWriter());
+    json.object().array(resources).object().object("resource");
+    attributes(0, "service.name", "claj", "service.instance.id", config.node.isEmpty() ? null : config.node);
+    json.pop().array(scopes).object().array(items);
+  }
+
+  /** @return the content of the request. */
+  private String close() throws IOException {
+    json.close();
+    return json.getWriter().toString();
+  }
+
+  /** @param pairs names followed by their value, skipped if {@code null}. */
+  private void attributes(int start, String... pairs) throws IOException {
+    json.array("attributes");
+    for (int i=start; i<pairs.length; i+=2) {
+      if (pairs[i + 1] == null) continue;
+      json.object().set("key", pairs[i]).object("value").set("stringValue", pairs[i + 1]).pop().pop();
+    }
+    json.pop();
+  }
+
+  private void gauge(String name, double value, String... labels) throws IOException {
+    metric(name, false);
+    point(value, labels);
+    end();
+  }
+
+  private void metric(String name, boolean isCounter) throws IOException {
+    json.object().set("name", "claj_" + name).object(isCounter ? "sum" : "gauge");
+    // Cumulative
+    if (isCounter) json.set("aggregationTemporality", 2).set("isMonotonic", true);
+    json.array("dataPoints");
+  }
+
+  private void end() throws IOException {
+    json.pop().pop().pop();
+  }
+
+  private void point(double value, String... labels) throws IOException {
+    json.object().set("timeUnixNano", time).set("asDouble", value);
+    attributes(0, labels);
+    json.pop();
+  }
+
+  /** @return the error, or {@code null} if the request has been sent. */
+  private Throwable post(String url, String content) {
+    Throwable[] error = {null};
+    Http.HttpRequest request = Http.post(url, content).timeout(config.timeout * 1000);
+    request.headers = headers;
+    request.error(e -> error[0] = e).block(_ -> {});
+
+    String result = error[0] == null ? "ok" : Strings.getSimpleMessage(error[0]);
+    if (result.equals(status.put(url, result))) return error[0];
+    if (error[0] == null) logger.info("Pushing to @.", url);
+    else logger.warn("Unable to push to @: @", url, result);
+    return error[0];
+  }
+
+  /** @return whether the content is invalid or too big, so retrying is useless. */
+  private static boolean refused(Throwable error) {
+    return error instanceof Http.HttpStatusException e &&
+           (e.status == Http.HttpStatus.BAD_REQUEST || e.status == Http.HttpStatus.REQUEST_TOO_LONG);
   }
 }

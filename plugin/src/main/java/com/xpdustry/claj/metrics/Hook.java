@@ -1,135 +1,153 @@
 package com.xpdustry.claj.metrics;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicLongArray;
+import java.lang.reflect.*;
+import java.util.Arrays;
 
+import arc.Events;
+import arc.func.Cons;
+import arc.struct.OrderedMap;
 import arc.struct.Seq;
-import arc.util.Reflect;
+import arc.util.*;
 
-import com.xpdustry.claj.common.status.ClajType;
-import com.xpdustry.claj.metrics.Hooks.Queue;
 import com.xpdustry.claj.server.ClajConnection;
 import com.xpdustry.claj.server.ClajRoom;
+import com.xpdustry.claj.server.plugin.PluginLogger;
 
 
-/** Counts and formats an event class. */
-final class Hook {
-  final Class<?> type;
-  final String name;
-  final Queue queue;
-  private final Hooks hooks;
-  private final Seq<String> keys = new Seq<>(), ipKeys = new Seq<>();
-  private final Seq<Getter> getters = new Seq<>();
-  /** The first public enum or boolean field, used as label of the counter. */
-  private Field label;
-  String labelKey;
-  final String[] values;
-  /** One for each value, then one for the events without value. */
-  final AtomicLongArray counts;
-  final AtomicLong dropped;
-  private boolean failed;
+/** Counts and queues the events of a class, from any thread. Kept by reloads, as removing an arc listener is unsafe. */
+final class Hook implements Cons<Object> {
+  volatile String name;
+  volatile long dropped;
+  int interval;
+  /** Name and values of the first enum or boolean field, used to split the count. The last value is {@code null}. */
+  final String label;
+  final Object[] values;
 
-  /** @param old the hook to continue the counters of, can be {@code null}. */
-  Hook(Class<?> type, String name, Queue queue, Hooks hooks, Hook old) {
+  private final Class<?> type;
+  private final Field field;
+  private final long[] counts;
+  private long count;
+  private final Seq<String> keys = new Seq<>();
+  private final Seq<Member[]> paths = new Seq<>();
+  private Seq<String[]> queue = new Seq<>();
+  private int max;
+
+  @SuppressWarnings("unchecked")
+  Hook(Class<?> type) {
     this.type = type;
+    field = Structs.find(type.getFields(), f -> f.getType().isEnum() || f.getType() == boolean.class);
+    label = field == null ? null : Main.snake(field.getName());
+    values = field == null ? new Object[1] : field.getType().isEnum() ?
+      Arrays.copyOf(field.getType().getEnumConstants(), field.getType().getEnumConstants().length + 1, Object[].class) :
+      new Object[] {false, true, null};
+    counts = new long[values.length];
+    if (field != null) field.setAccessible(true);
+    Events.on((Class<Object>)type, this);
+  }
+
+  synchronized void bind(String name, Config config, Config.Binding binding, PluginLogger logger) {
     this.name = name;
-    this.queue = queue;
-    this.hooks = hooks;
+    interval = binding.interval > 0 ? binding.interval : config.interval;
+    max = !binding.send || config.events.isEmpty() ? 0 : binding.queue > 0 ? binding.queue : config.queue;
+    keys.clear();
+    paths.clear();
 
-    for (Field f : type.getFields()) {
-      if (Modifier.isStatic(f.getModifiers())) continue;
-      String key = Hooks.snake(f.getName());
-      if (queue.config.fields == null) add(key, f.getName());
-      if (label != null || !f.getType().isEnum() && f.getType() != boolean.class) continue;
-      label = f;
-      label.setAccessible(true);
-      labelKey = key;
+    OrderedMap<String, String> fields = binding.fields;
+    if (fields == null) {
+      fields = new OrderedMap<>();
+      for (Field f : type.getFields()) {
+        if (!Modifier.isStatic(f.getModifiers())) fields.put(Main.snake(f.getName()), f.getName());
+      }
     }
-    if (queue.config.fields != null) queue.config.fields.each(this::add);
-
-    if (label == null) values = new String[0];
-    else if (label.getType() == boolean.class) values = new String[] {"false", "true"};
-    else values = Seq.with(label.getType().getEnumConstants()).map(v -> ((Enum<?>)v).name()).toArray(String.class);
-    boolean reuse = old != null && old.type == type;
-    counts = reuse ? old.counts : new AtomicLongArray(values.length + 1);
-    dropped = reuse ? old.dropped : new AtomicLong();
+    fields.each((key, path) -> {
+      try {
+        paths.add(resolve(path.split("\\.")));
+        keys.add(key);
+      } catch (ReflectiveOperationException | RuntimeException e) {
+        logger.err("No '@' in event '@', skipping: @", path, name, e);
+      }
+    });
   }
 
-  private void add(String key, String path) {
-    if (!key.matches("\\w+")) {
-      hooks.logger.err("Invalid field name '@' for event '@', skipping.", key, name);
+  /** Events are still counted. */
+  synchronized void unbind() {
+    max = 0;
+  }
+
+  private Member[] resolve(String[] names) throws ReflectiveOperationException {
+    Member[] path = new Member[names.length];
+    Class<?> owner = type;
+    for (int i=0; i<names.length; i++) {
+      if (names[i].endsWith("()")) {
+        Method m = owner.getMethod(names[i].substring(0, names[i].length() - 2));
+        owner = m.getReturnType();
+        path[i] = m;
+      } else {
+        Field f = owner.getField(names[i]);
+        owner = f.getType();
+        path[i] = f;
+      }
+      ((AccessibleObject)path[i]).setAccessible(true);
+    }
+    return path;
+  }
+
+  /** An event is its time, then its keys and values. Rooms are mutable, so values must be read now. */
+  @Override
+  public synchronized void get(Object event) {
+    count++;
+    Object value = field == null ? null : Reflect.get(event, field);
+    counts[value == null ? values.length - 1 : value instanceof Enum<?> e ? e.ordinal() : (boolean)value ? 1 : 0]++;
+    if (max == 0) return;
+    if (queue.size >= max) {
+      dropped++;
       return;
     }
+
+    String[] out = new String[paths.size * 2 + 3];
+    // Loki drops same events having the same time, so the count is used as nanoseconds
+    out[0] = Long.toString(Time.millis() * 1_000_000 + count % 1_000_000);
+    out[1] = "event";
+    out[2] = name;
+    for (int i=0; i<paths.size; i++) {
+      out[i * 2 + 3] = keys.get(i);
+      out[i * 2 + 4] = read(event, paths.get(i));
+    }
+    queue.add(out);
+  }
+
+  private static String read(Object o, Member[] path) {
     try {
-      getters.add(new Getter(type, path));
-      keys.add(key);
-      ipKeys.add(key + "_ip");
-    } catch (ReflectiveOperationException | RuntimeException e) {
-      hooks.logger.err("Field '@' of event '@' not found, skipping: @", path, name, e);
-    }
-  }
-
-  void get(Object event) {
-    if (queue.config.count) counts.getAndIncrement(valueOf(event));
-    if (hooks.sending && queue.config.send) format(event);
-  }
-
-  private int valueOf(Object event) {
-    Object v = label == null ? null : Reflect.get(event, label);
-    if (v == null) return values.length;
-    return v instanceof Enum<?> e ? e.ordinal() : (boolean)v ? 1 : 0;
-  }
-
-  private void format(Object event) {
-    long now = System.currentTimeMillis() * 1_000_000;
-    Buf out = queue.front;
-    synchronized (queue) {
-      if (out.len >= queue.max) {
-        dropped.getAndIncrement();
-        return;
+      for (Member m : path) {
+        if (o == null) return null;
+        o = m instanceof Field f ? f.get(o) : ((Method)m).invoke(o);
       }
-      queue.last = Math.max(queue.last + 1, now);
-      // The position of the name must match Hooks.nameOffset
-      int record = out.open(2), body = out.fixed64(1, queue.last).varint(2, 9).open(5);
-      out.string(1, name).close(body);
-      out.attribute(6, "event", name);
-      for (int i=0; i<keys.size; i++) {
-        int start = out.len;
-        // A method of the path can fail, and an exception here would stop the server
-        try { write(out, i, event); }
-        catch (Throwable t) {
-          out.len = start;
-          if (!failed)
-            hooks.logger.err("Unable to read '@' of event '@', next errors will be hidden: @", keys.get(i), name, t);
-          failed = true;
-        }
-      }
-      out.close(record);
-    }
+      if (o instanceof ClajConnection c) return c.sid;
+      // The real id is enough to join the room
+      if (o instanceof ClajRoom r) return Integer.toHexString(Long.hashCode(r.id));
+      return o == null ? null : o.toString();
+    // An exception here would stop the server
+    } catch (Exception e) { return Strings.getSimpleMessage(e); }
   }
 
-  /** Null values and unknown types are skipped. */
-  private void write(Buf out, int field, Object event) throws Throwable {
-    String key = keys.get(field);
-    Getter getter = getters.get(field);
-    Object parent = getter.parent(event);
-    if (parent == null) return;
-    if (getter.isInteger) {
-      out.attribute(6, key, getter.getLong(parent));
+  synchronized long[] counts() {
+    return counts.clone();
+  }
+
+  synchronized Seq<String[]> take() {
+    Seq<String[]> events = queue;
+    queue = new Seq<>();
+    return events;
+  }
+
+  /** Puts back the taken events, or drops them. */
+  synchronized void restore(Seq<String[]> events, boolean keep) {
+    if (!keep) {
+      dropped += events.size;
       return;
     }
-
-    Object value = getter.get(parent);
-    if (value instanceof ClajConnection con) {
-      out.attribute(6, key, con.sid);
-      if (hooks.identifiers) out.attribute(6, ipKeys.get(field), con.saddress);
-    } else if (value instanceof ClajRoom room) {
-      if (hooks.identifiers) out.attribute(6, key, room.sid);
-      else out.attribute(6, key, Long.hashCode(room.id) & 0xffffffffL);
-    } else if (value instanceof String || value instanceof Enum || value instanceof Boolean ||
-               value instanceof Number || value instanceof ClajType)
-      out.attribute(6, key, value.toString());
+    queue = events.addAll(queue);
+    dropped += Math.max(queue.size - max, 0);
+    queue.truncate(max);
   }
 }

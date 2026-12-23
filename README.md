@@ -15,27 +15,27 @@ Requires CLaJ `2.4.5` or newer.
 3. Run `metrics reload`.
 
 ```hjson
-url: "https://metrics.example.com"
+metrics: "http://host:4318/v1/metrics"
+events: "http://host:4318/v1/logs"
 key: "node:secret"
 ```
-Keep the quotes around the url, as `//` starts a comment.
+Keep the quotes around the urls, as `//` starts a comment.
 
-Everything is sent with [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) in protobuf: stats as metrics, to
-`/v1/metrics`, and events as logs, to `/v1/logs`. Each one can be disabled with its `enabled` property, or sent to its own
-`url` with its own `key`. Use `headers` if the endpoint needs others, like a tenant or an API key.
+Stats are sent as metrics and events as logs, with [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) in JSON. Leave
+an url empty to not send it.
 
-| Endpoint | `url` |
-|---|---|
-| OpenTelemetry Collector, Grafana Alloy | `http://host:4318` |
-| Mimir | `metrics.url`: `http://host:8080/otlp/v1/metrics` |
-| Loki | `events.url`: `http://host:3100/otlp/v1/logs` |
-| VictoriaMetrics | `metrics.url`: `http://host:8428/opentelemetry/v1/metrics` |
-| VictoriaLogs | `events.url`: `http://host:9428/insert/opentelemetry/v1/logs` |
+| Endpoint | `metrics` | `events` |
+|---|---|---|
+| OpenTelemetry Collector, Grafana Alloy | `http://host:4318/v1/metrics` | `http://host:4318/v1/logs` |
+| Mimir, Loki | `http://host:8080/otlp/v1/metrics` | `http://host:3100/otlp/v1/logs` |
 
-If the endpoint doesn't deduce the node from its key, set `node`. It's sent as the `service.instance.id` attribute.
+VictoriaMetrics and VictoriaLogs don't accept JSON, so they need a collector in front of them.
 
-By default, client IPs are not sent and room ids are replaced by a hash, because a room id is enough to join a room
-without password. Set `events.identifiers` to `true` to send them.
+- `key` is used for basic authentication if it's a `name:secret`, else as a bearer token. Use `headers` for the rest,
+  like a tenant.
+- If the endpoint doesn't deduce the node from its key, set `node`. It's sent as the `service.instance.id` attribute.
+- By default, client IPs are not sent and room ids are replaced by a hash, because a room id is enough to join a room
+  without password.
 
 ### Commands
 | Command | |
@@ -55,18 +55,19 @@ without password. Set `events.identifiers` to `true` to send them.
 | `claj_info` | `version`, `java` | Always `1` |
 | `claj_max_rooms`, `claj_max_connections` | | `0` means no limit |
 | `claj_create_blocked`, `claj_join_blocked` | | `1` if blocked with the `state` command |
-| `claj_type_rooms`, `claj_type_clients`, `claj_type_public`, `claj_type_protected` | `type` | Types not in `metrics.types` are grouped as `other`. Clients exclude hosts |
+| `claj_type_rooms`, `claj_type_clients`, `claj_type_public`, `claj_type_protected` | `type` | Types not in `types` are grouped as `other`. Clients exclude hosts |
+| `claj_main_lag_seconds`, `claj_main_queue` | | Best indicators of the load, with `claj_main_tps`. The lag is not measured above one second |
+| `claj_gc_total`, `claj_gc_seconds_total` | `name` | For each garbage collector |
+| `claj_threads` | | |
 | `claj_events_total` | `event`, and `reason`, `rate_limited` or `still_available` | Every event, even dropped or with `send: false` |
-| `claj_events_dropped_total` | `event` | Events never sent, because the buffer was full or the endpoint refused them |
-| `claj_main_lag_seconds`, `claj_main_queue` | | Best indicators of the load, with `claj_main_tps` |
-| `claj_gc_total`, `claj_gc_seconds_total`, `claj_threads` | | |
+| `claj_events_dropped_total` | `event` | Events never sent, because the queue was full or the endpoint refused them |
 
 All numbers of CLaJ's `ClajStateSummary` are also sent, with the name of the field in snake case: `mainTps` is
 `claj_main_tps`. Units are the ones of the class, and unknown values are skipped.
 
 ### Events
-Events are found by reflection, in the server and all plugins, with the entries of `events.bind`. By default, only the
-ones of `ClajEvents` are tracked, so events of other plugins are never sent.
+Events are found by reflection, in `ClajEvents` and all plugins, with the entries of `bind`. By default, only the ones of
+`ClajEvents` are tracked, so events of other plugins are never sent.
 
 ```hjson
 bind: [
@@ -78,7 +79,7 @@ bind: [
       score: score
     }
     interval: 60
-    buffer: 32
+    queue: 100
   }
   {
     classes: "com.xpdustry.claj.server.ClajEvents.*Event"
@@ -88,18 +89,17 @@ bind: [
 
 | Property | Default | |
 |---|---|---|
-| `classes` | The ones of `ClajEvents` | Regex of the full class names. Only the first entry matching a class is used |
+| `classes` | | Regex of the full class names. Only the first entry matching a class is used |
 | `name` | Class name | Can use the groups of the regex. Always in snake case, `RoomClosedEvent` is `room_closed` |
 | `fields` | All public fields | Names and paths of the values, made of public fields and methods without argument |
-| `interval` | `events.interval` | Seconds between two pushes |
-| `buffer` | `events.buffer` | Max size of the queue between two pushes, in KB. Shared by all classes of the entry |
-| `count` | `true` | Whether to count the events in the metrics |
-| `send` | `true` | Whether to send the events one by one |
+| `interval` | `interval` | Seconds between two pushes |
+| `queue` | `queue` | Max waiting events of each class |
+| `send` | `true` | `false` to only count the events in the metrics |
 
-- With `count` and `send` to `false`, the classes are not tracked at all.
-- If the endpoint is down for too long, the oldest pushes are dropped first, then the last entries of each one.
-- Values can be a connection, a room, a CLaJ type, a string, a number, a boolean or an enum. Others are skipped.
+- If the endpoint is down, events wait in their queue. New ones are dropped when it's full. The last 240 metrics
+  pushes are also kept, which is one hour by default.
 - The first public enum or boolean field of the class is also a label of `claj_events_total`.
+- Use a path to send what is hidden by default, like `connection.saddress` or `room.sid`.
 - `metrics reload` applies any change, and the found events are displayed.
 
 
