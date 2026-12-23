@@ -28,6 +28,29 @@ otelcol.processor.attributes "claj" {
   }
 
   output {
+    metrics = [otelcol.processor.transform.claj.input]
+    logs    = [otelcol.processor.transform.claj.input]
+  }
+}
+
+// Removes the ones set elsewhere by the node, as Loki prefers them.
+otelcol.processor.transform "claj" {
+  metric_statements {
+    context    = "resource"
+    statements = [`delete_key(attributes, "node")`]
+  }
+
+  log_statements {
+    context    = "resource"
+    statements = [`delete_key(attributes, "node")`]
+  }
+
+  log_statements {
+    context    = "scope"
+    statements = [`delete_key(attributes, "node")`]
+  }
+
+  output {
     metrics = [otelcol.exporter.otlphttp.mimir.input]
     logs    = [otelcol.exporter.otlphttp.loki.input]
   }
