@@ -1,0 +1,60 @@
+# "metrics on" and "metrics off" change it until the next reload or restart.
+enabled: true
+# OTLP/HTTP endpoints, like "http://host:4318/v1/metrics" and "http://host:4318/v1/logs". Empty to disable.
+# Keep the quotes, as "//" starts a comment.
+metrics: ""
+events: ""
+# Key of this node: "name:secret" for basic authentication, or a token.
+key: ""
+# Other headers to send, if needed.
+headers: {}
+# Only needed if the endpoint doesn't deduce the node from its key.
+node: ""
+# HTTP timeout, in seconds.
+timeout: 5
+# Seconds between two pushes.
+interval: 15
+# Max waiting events of each class. New ones are dropped when it's full.
+queue: 8192
+# Max waiting metrics pushes, when the endpoint is down.
+samples: 240
+# Regex of the stats to send, like "main_tps|rooms|clients|version". Empty for none.
+stats: ".*"
+# Regex of the CLaJ config fields to send, like "max-.*". Only numbers and booleans can be sent.
+settings: ".*"
+
+# Event classes to track, in ClajEvents and all plugins. Only the first entry matching a class is used.
+# classes: regex of the full class names.
+# name: event name, can use the groups of the regex, like "my_$1". By default, RoomClosedEvent is room_closed.
+# fields: names and paths of the values to send. By default, all public fields.
+# interval, queue: override the ones above.
+# send: false to only count them in the metrics.
+bind: [
+  {
+    classes: "com.xpdustry.claj.server.ClajEvents.(Room(Created|Closed)|ConfigurationChanged|HostKicked)Event"
+    fields: {
+      room: room
+      host: room.host
+      type: room.type
+      clients: room.clients()
+      max_clients: room.maxClients
+      public: room.isPublic
+      protected: room.isProtected
+      created_at: room.createdAt
+      closed_at: room.closedAt
+      packets_up: room.transferredPackets.totalUpload()
+      packets_down: room.transferredPackets.totalDownload()
+    }
+  }
+  {
+    classes: "com.xpdustry.claj.server.ClajEvents.ClientDisonnectedEvent"
+    name: client_disconnected
+  }
+  {
+    classes: "com.xpdustry.claj.server.ClajEvents.StateChangedEvent"
+    send: false
+  }
+  {
+    classes: "com.xpdustry.claj.server.ClajEvents.*Event"
+  }
+]
