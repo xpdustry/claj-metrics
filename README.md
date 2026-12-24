@@ -110,6 +110,36 @@ If Mimir and Loki are multi-tenant, which is their default, add `headers = {"X-S
 blocks. It must be behind an HTTPS reverse proxy, as keys are sent as is. To add a node, run
 `htpasswd -B claj.htpasswd <node>`, and give `<node>:<password>` to its owner as `key`.
 
+## Dashboards
+Some [Grafana](https://grafana.com/docs/grafana/latest/) dashboards are in [`deploy/grafana`](deploy/grafana). They need
+the `node` label set by the config above.
+
+| Dashboard | |
+|---|---|
+| [`global.json`](deploy/grafana/global.json) | Private: all nodes, with their load, traffic, rooms by type, disconnections, starts and stops |
+| [`node.json`](deploy/grafana/node.json) | Private: everything about one node, with its events, closed rooms and config |
+| [`public.json`](deploy/grafana/public.json) | Public status page: status, availability, load, space left, version and history of all nodes. Click on one to see its details |
+| [`public-node.json`](deploy/grafana/public-node.json) | Public details of one node, with its limits for the rooms |
+
+To add one, go to `Dashboards > New > Import`, then choose the Prometheus (or Mimir) and Loki data sources.
+
+A node is seen as online if it sent something in the last minute, so `interval` must be lower than that, and shorter
+outages are not visible. The space left and the limits come from `settings`, they are `-` if not sent.
+
+### Publish the status page
+`Share externally` doesn't support variables, so it can't be used for the details of a node. Use the anonymous access, with
+its own organization:
+1. In Grafana, create an organization, like `Public`. Only add a Prometheus data source and the two public dashboards.
+2. Add this to the config of Grafana:
+```ini
+[auth.anonymous]
+enabled = true
+org_name = Public
+org_role = Viewer
+```
+
+Visitors can run any query on the data sources of this organization, not only the ones of the dashboards. So never add Loki
+to it, and if Mimir also stores something else, send the metrics of CLaJ to their own tenant.
 
 ## Build
 `./gradlew build`. The plugin will be at `plugin/build/libs/claj-metrics-plugin.jar`. <br>
