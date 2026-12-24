@@ -2,36 +2,25 @@ package com.xpdustry.claj.metrics;
 
 import java.io.IOException;
 import java.io.StringWriter;
-import java.lang.management.GarbageCollectorMXBean;
-import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
-import java.util.List;
 import java.util.concurrent.*;
+import java.util.regex.Pattern;
 
-import arc.Core;
 import arc.struct.*;
 import arc.util.*;
 import arc.util.serialization.Base64Coder;
 import arc.util.serialization.JsonWriter;
 
-import com.xpdustry.claj.common.status.ClajType;
-import com.xpdustry.claj.server.*;
+import com.xpdustry.claj.server.ClajConfig;
+import com.xpdustry.claj.server.ClajStateSummary;
 import com.xpdustry.claj.server.plugin.PluginLogger;
 
 
 /** Sends the stats and the events in OTLP/JSON, from its own thread. */
 final class Exporter {
-  /** Numbers of {@link ClajStateSummary}, so new ones are sent without changes here. */
-  private static final Seq<Field> stats = Seq.with(ClajStateSummary.class.getFields())
-                                             .retainAll(f -> f.getType().isPrimitive() && f.getType() != boolean.class);
-  private static final List<GarbageCollectorMXBean> collectors = ManagementFactory.getGarbageCollectorMXBeans();
-  private static final String[] typeStats = {"type_rooms", "type_clients", "type_public", "type_protected"};
-  /** Max metrics requests kept when the endpoint is down. */
-  private static final int maxSamples = 240;
-
   private final Config config;
   private final Seq<Hook> hooks;
-  private final Seq<ClajType> types;
+  private final Pattern stats, settings;
   private final Seq<String> samples = new Seq<>();
   private final PluginLogger logger;
   private final ObjectMap<String, String> headers = new ObjectMap<>(), status = new ObjectMap<>();
@@ -45,7 +34,8 @@ final class Exporter {
     this.config = config;
     this.hooks = hooks;
     this.logger = logger;
-    types = Seq.with(config.types).map(ClajType::new);
+    stats = Pattern.compile(config.stats);
+    settings = Pattern.compile(config.settings);
 
     headers.put("Content-Type", "application/json");
     if (!config.key.isEmpty()) headers.put("Authorization",
@@ -91,30 +81,31 @@ final class Exporter {
     executor.shutdown();
   }
 
+  /** Uses all fields of {@link ClajStateSummary} and {@link ClajConfig}, so new ones need no changes here. */
   private void pushMetrics() throws Exception {
     ClajStateSummary state = ClajStateSummary.now();
     time = Time.millis() + "000000";
-    open("resourceMetrics", "scopeMetrics", "metrics");
-    boolean closed = ClajVars.relay.isClosed();
-    gauge("up", closed ? 0 : 1);
-    gauge("info", 1, "version", state.version.toString(), "java", state.javaVersion);
-    gauge("max_rooms", ClajConfig.maxRooms.get());
-    gauge("max_connections", ClajConfig.maxConnections.get());
-    for (Field f : stats) {
-      double value = f.getDouble(state);
+    open("scopeMetrics", "metrics");
+
+    Seq<String> info = new Seq<>(String.class);
+    for (Field f : ClajStateSummary.class.getFields()) {
+      String name = Main.snake(f.getName());
+      if (!stats.matcher(name).matches()) continue;
+      Object value = number(f.get(state));
+      if (!(value instanceof Number n)) info.add(name, String.valueOf(value));
       // Negative if unknown
-      if (value >= 0) gauge(Main.snake(f.getName()), value);
+      else if (n.doubleValue() >= 0) gauge(name, n.doubleValue());
     }
-    gauge("create_blocked", ClajVars.relay.blockCreate ? 1 : 0);
-    gauge("join_blocked", ClajVars.relay.blockJoin ? 1 : 0);
-    gauge("threads", ManagementFactory.getThreadMXBean().getThreadCount());
-    metric("gc_total", true);
-    for (GarbageCollectorMXBean gc : collectors) point(gc.getCollectionCount(), "name", gc.getName());
+    if (info.any()) gauge("info", 1, info.toArray());
+
+    metric("config", false);
+    // No iterator, as arc shares it with the main thread
+    for (int i=0; i<ClajConfig.all.size; i++) {
+      ClajConfig.Field<?> f = ClajConfig.all.get(i);
+      if (settings.matcher(f.key).matches() && number(f.get()) instanceof Number n)
+        point(n.doubleValue(), "name", f.key);
+    }
     end();
-    metric("gc_seconds_total", true);
-    for (GarbageCollectorMXBean gc : collectors) point(gc.getCollectionTime() / 1e3, "name", gc.getName());
-    end();
-    if (!closed) sampleRooms();
 
     metric("events_total", true);
     for (Hook h : hooks) {
@@ -129,46 +120,21 @@ final class Exporter {
     end();
 
     samples.add(close());
-    while (samples.any()) {
-      Throwable error = post(config.metrics, samples.first());
-      if (error != null && !refused(error)) break;
-      samples.remove(0);
-    }
-    if (samples.size > maxSamples) samples.remove(0);
+    // In one request, or a collector can send them in the wrong order
+    Throwable error = post(config.metrics, "resourceMetrics", samples.toString(","));
+    if (error == null || refused(error)) samples.clear();
+    else if (samples.size > config.samples) samples.remove(0);
   }
 
-  /** Rooms can only be read by the main thread, so the time it takes to answer is also sent. */
-  private void sampleRooms() throws Exception {
-    // The first one is for the other types
-    int[][] totals = new int[types.size + 1][typeStats.length];
-    FutureTask<?> task = new FutureTask<>(() -> ClajVars.relay.rooms.eachValue(r -> {
-      int[] total = totals[types.indexOf(r.type) + 1];
-      total[0]++;
-      total[1] += r.clients();
-      if (r.isPublic) total[2]++;
-      if (r.isProtected) total[3]++;
-    }), null);
-
-    gauge("main_queue", ((ServerApplication)Core.app).waitingTasks());
-    long start = Time.nanos();
-    Core.app.post(task);
-    try { task.get(1, TimeUnit.SECONDS); }
-    catch (TimeoutException e) { task.cancel(false); }
-    gauge("main_lag_seconds", (Time.nanos() - start) / 1e9);
-    if (task.isCancelled()) return;
-
-    for (int i=0; i<typeStats.length; i++) {
-      metric(typeStats[i], false);
-      for (int t=0; t<totals.length; t++) point(totals[t][i], "type", t == 0 ? "other" : types.get(t - 1).type());
-      end();
-    }
+  private static Object number(Object value) {
+    return value instanceof Boolean b ? b ? 1 : 0 : value;
   }
 
   private void pushEvents(Seq<Hook> hooks) throws IOException {
     Seq<Seq<String[]>> batches = hooks.map(Hook::take);
     if (!batches.contains(Seq::any)) return;
 
-    open("resourceLogs", "scopeLogs", "logRecords");
+    open("scopeLogs", "logRecords");
     for (Seq<String[]> batch : batches) {
       for (int i=0; i<batch.size; i++) {
         String[] event = batch.get(i);
@@ -179,20 +145,19 @@ final class Exporter {
       }
     }
 
-    Throwable error = post(config.events, close());
+    Throwable error = post(config.events, "resourceLogs", close());
     if (error == null) return;
     for (int i=0; i<batches.size; i++) hooks.get(i).restore(batches.get(i), !refused(error));
   }
 
-  /** Opens a request. */
-  private void open(String resources, String scopes, String items) throws IOException {
+  /** Opens the content of a request. */
+  private void open(String scopes, String items) throws IOException {
     json = new JsonWriter(new StringWriter());
-    json.object().array(resources).object().object("resource");
+    json.object().object("resource");
     attributes(0, "service.name", "claj", "service.instance.id", config.node.isEmpty() ? null : config.node);
     json.pop().array(scopes).object().array(items);
   }
 
-  /** @return the content of the request. */
   private String close() throws IOException {
     json.close();
     return json.getWriter().toString();
@@ -232,9 +197,10 @@ final class Exporter {
   }
 
   /** @return the error, or {@code null} if the request has been sent. */
-  private Throwable post(String url, String content) {
+  private Throwable post(String url, String resources, String content) {
     Throwable[] error = {null};
-    Http.HttpRequest request = Http.post(url, content).timeout(config.timeout * 1000);
+    Http.HttpRequest request = Http.post(url, "{\"" + resources + "\":[" + content + "]}")
+                                        .timeout(config.timeout * 1000);
     request.headers = headers;
     request.error(e -> error[0] = e).block(_ -> {});
 

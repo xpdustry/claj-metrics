@@ -44,6 +44,7 @@ public class Main implements Plugin {
         logger.warn("No endpoint configured in '@', nothing will be sent.", file.path());
       else exporter = new Exporter(config, bind(config), logger);
     } catch (Exception e) {
+      hooks.each((_, h) -> h.unbind());
       logger.err("Failed to load '@', nothing will be sent: @", file.path(), Strings.getSimpleMessages(e));
     }
   }

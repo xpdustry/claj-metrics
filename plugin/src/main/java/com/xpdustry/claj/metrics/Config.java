@@ -17,10 +17,10 @@ public final class Config {
   public OrderedMap<String, String> headers = new OrderedMap<>();
   /** In seconds. */
   public int timeout = 5, interval = 15;
-  /** Max waiting events of each class. */
-  public int queue = 8192;
-  /** Room types with their own series, as clients can use any name. */
-  public String[] types = {"Mindustry"};
+  /** Max waiting events of each class, and max waiting metrics pushes. */
+  public int queue = 8192, samples = 240;
+  /** Regexes of the state and CLaJ config fields to send. */
+  public String stats = ".*", settings = ".*";
   /** The first one matching a class is used. */
   public Binding[] bind = {};
 

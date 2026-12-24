@@ -16,8 +16,12 @@ timeout: 5
 interval: 15
 # Max waiting events of each class. New ones are dropped when it's full.
 queue: 8192
-# Room types with their own metrics, others are grouped as "other".
-types: [Mindustry]
+# Max waiting metrics pushes, when the endpoint is down.
+samples: 240
+# Regex of the stats to send, like "main_tps|rooms|clients|version". Empty for none.
+stats: ".*"
+# Regex of the CLaJ config fields to send, like "max-.*". Only numbers and booleans can be sent.
+settings: ".*"
 
 # Event classes to track, in ClajEvents and all plugins. Only the first entry matching a class is used.
 # classes: regex of the full class names.

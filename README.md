@@ -51,19 +51,17 @@ VictoriaMetrics and VictoriaLogs don't accept JSON, so they need a collector in 
 ### Metrics
 | Name | Labels | |
 |---|---|---|
-| `claj_up` | | `0` when the node was properly stopped, no data if it crashed or after `metrics off` |
-| `claj_info` | `version`, `java` | Always `1` |
-| `claj_max_rooms`, `claj_max_connections` | | `0` means no limit |
-| `claj_create_blocked`, `claj_join_blocked` | | `1` if blocked with the `state` command |
-| `claj_type_rooms`, `claj_type_clients`, `claj_type_public`, `claj_type_protected` | `type` | Types not in `types` are grouped as `other`. Clients exclude hosts |
-| `claj_main_lag_seconds`, `claj_main_queue` | | Best indicators of the load, with `claj_main_tps`. The lag is not measured above one second |
-| `claj_gc_total`, `claj_gc_seconds_total` | `name` | For each garbage collector |
-| `claj_threads` | | |
+| `claj_info` | `version`, `java_version` | Always `1` |
+| `claj_config` | `name` | Numbers and booleans of the CLaJ config matching the regex `settings`, like `name="max-rooms"` |
 | `claj_events_total` | `event`, and `reason`, `rate_limited` or `still_available` | Every event, even dropped or with `send: false` |
 | `claj_events_dropped_total` | `event` | Events never sent, because the queue was full or the endpoint refused them |
 
-All numbers of CLaJ's `ClajStateSummary` are also sent, with the name of the field in snake case: `mainTps` is
-`claj_main_tps`. Units are the ones of the class, and unknown values are skipped.
+Fields of CLaJ's `ClajStateSummary` matching the regex `stats` are also sent, with their name in snake case: `mainTps`
+is `main_tps` in the regex and `claj_main_tps` once sent. Booleans are sent as `0` or `1`, texts as labels of
+`claj_info`, and negative values are skipped.
+
+A node is properly stopped if `claj_events_total{event="server_stopping"}` is not `0`. If it crashed, there is just no more
+data: `time() - timestamp(claj_uptime) > 60`.
 
 ### Events
 Events are found by reflection, in `ClajEvents` and all plugins, with the entries of `bind`. By default, only the ones of
@@ -96,8 +94,8 @@ bind: [
 | `queue` | `queue` | Max waiting events of each class |
 | `send` | `true` | `false` to only count the events in the metrics |
 
-- If the endpoint is down, events wait in their queue. New ones are dropped when it's full. The last 240 metrics
-  pushes are also kept, which is one hour by default.
+- If the endpoint is down, events wait in their queue. New ones are dropped when it's full. The last
+  `samples` metrics pushes are also kept, which is one hour by default.
 - The first public enum or boolean field of the class is also a label of `claj_events_total`.
 - Use a path to send what is hidden by default, like `connection.saddress` or `room.sid`.
 - `metrics reload` applies any change, and the found events are displayed.
@@ -109,8 +107,8 @@ of the node, forces the `node` label with its name, so a node can't write as ano
 events to Loki. The same can be done with any OpenTelemetry Collector.
 
 If Mimir and Loki are multi-tenant, which is their default, add `headers = {"X-Scope-OrgID" = "claj"}` to both `client`
-blocks. It must be behind an HTTPS reverse proxy, as keys are sent as is. To add a node, run `htpasswd -B claj.htpasswd <node>`,
-and give `<node>:<password>` to its owner as `key`.
+blocks. It must be behind an HTTPS reverse proxy, as keys are sent as is. To add a node, run
+`htpasswd -B claj.htpasswd <node>`, and give `<node>:<password>` to its owner as `key`.
 
 
 ## Build
